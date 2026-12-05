@@ -150,28 +150,26 @@ public sealed class ImageItem : CompactItemBase
     public string? Ocr { get; init; }
 }
 
-/// <summary>A table; single-paragraph cells collapse to text, richer cells keep nested items.</summary>
+/// <summary>
+/// A table. Rows are arrays: each row is an ordered list of cells, where a simple cell
+/// is a bare JSON string (empty cell → ""), and a rich cell (multiple paragraphs or
+/// non-text content) falls back to a <see cref="CompactCell"/> object with <c>items</c>.
+/// This array-of-strings shape is markedly smaller than the previous per-cell
+/// <c>{"text":…}</c> object form (see A3). The declared element type is
+/// <c>object</c> so System.Text.Json serializes each cell by its runtime type.
+/// </summary>
 public sealed class TableItem : CompactItemBase
 {
     public override string Type => "table";
     [JsonPropertyName("columns")] public int Columns { get; init; }
     [JsonPropertyName("has_header")] public bool HasHeader { get; init; }
-    [JsonPropertyName("rows")] public IReadOnlyList<CompactRow> Rows { get; init; } = Array.Empty<CompactRow>();
+    [JsonPropertyName("rows")] public IReadOnlyList<IReadOnlyList<object>> Rows { get; init; } = Array.Empty<IReadOnlyList<object>>();
 }
 
-/// <summary>A table row of cells.</summary>
-public sealed class CompactRow
-{
-    [JsonPropertyName("cells")] public IReadOnlyList<CompactCell> Cells { get; init; } = Array.Empty<CompactCell>();
-}
-
-/// <summary>A table cell. Single-paragraph cells use <c>text</c>; multi-item cells use <c>items</c>.</summary>
+/// <summary>A rich table cell: used only when a cell holds multiple paragraphs or
+/// non-text content (simple cells are emitted as bare strings instead).</summary>
 public sealed class CompactCell
 {
-    [JsonPropertyName("text")]
-    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-    public string? Text { get; init; }
-
     [JsonPropertyName("items")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<object>? Items { get; init; }
@@ -529,11 +527,11 @@ public static class CompactPageParser
         var columnDefs = DirectChildren(table, "Columns").FirstOrDefault();
         var declaredColumns = columnDefs is null ? 0 : DirectChildren(columnDefs, "Column").Count();
 
-        var rows = new List<CompactRow>();
+        var rows = new List<IReadOnlyList<object>>();
         var maxCells = 0;
         foreach (var row in DirectChildren(table, "Row"))
         {
-            var cells = new List<CompactCell>();
+            var cells = new List<object>();
             var rowHasContent = false;
             foreach (var cell in DirectChildren(row, "Cell"))
             {
@@ -548,7 +546,7 @@ public static class CompactPageParser
 
             // Drop fully empty rows by default; keep for layout-faithful output.
             if (rowHasContent || ctx.KeepEmpty)
-                rows.Add(new CompactRow { Cells = cells });
+                rows.Add(cells);
 
             if (ctx.Budget.Truncated) break;
         }
@@ -561,13 +559,18 @@ public static class CompactPageParser
         };
     }
 
-    /// <summary>Collapses a single-paragraph cell to a bare <c>text</c>; richer cells keep their items.</summary>
-    private static CompactCell FlattenCell(List<ICompactItem> items, Ctx ctx)
+    /// <summary>
+    /// Collapses a cell to the smallest faithful form: a single plain paragraph (or an
+    /// empty cell) becomes a bare string; any richer cell (multiple items, or non-text
+    /// content, or detail="full" provenance) keeps the <see cref="CompactCell"/> object
+    /// with its items. Returns <c>object</c> so the table row serializes as a mixed array.
+    /// </summary>
+    private static object FlattenCell(List<ICompactItem> items, Ctx ctx)
     {
         if (items.Count == 0)
-            return new CompactCell { Text = "" };
+            return "";
         if (items.Count == 1 && !ctx.Full && items[0] is ParagraphItem p)
-            return new CompactCell { Text = p.Text };
+            return p.Text;
         return new CompactCell { Items = items.Cast<object>().ToList() };
     }
 

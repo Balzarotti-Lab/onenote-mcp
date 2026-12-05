@@ -75,7 +75,7 @@ public sealed class PageLifecycleUatTests
             Assert.Contains(SectionPages(sectionId), p => p.Id == textPageId);
 
             // 3. GetPageInfo reads back step 2's write: the title matches.
-            var infoJson = PageReadTools.GetPageInfo(FixtureNotebook.TestVersion, textPageId);
+            var infoJson = PageReadTools.GetPageInfo(textPageId, FixtureNotebook.TestVersion);
             var info = JsonSerializer.Deserialize<PageMetadata>(infoJson, JsonOpts)!;
             Assert.Equal(pageTitle, info.Title);
 
@@ -83,7 +83,7 @@ public sealed class PageLifecycleUatTests
             //    "original" run first, read it back, then mutate it to a new value.
             PageWriteTools.UpdatePage(FixtureNotebook.TestVersion, BuildPageXml(textPageId, pageTitle, "uat-run-original"));
 
-            var seeded = PageReadTools.GetPage(FixtureNotebook.TestVersion, textPageId, "all");
+            var seeded = PageReadTools.GetPage(textPageId, "all", FixtureNotebook.TestVersion);
             Assert.Contains("uat-run-original", seeded); // reads back the seeded write
 
             var mutated = seeded.Replace("uat-run-original", "uat-run-mutated");
@@ -91,7 +91,7 @@ public sealed class PageLifecycleUatTests
             PageWriteTools.UpdatePage(FixtureNotebook.TestVersion, mutated);
 
             // 5. GetPage(all) reads back step 4: mutation present AND title preserved.
-            var after = PageReadTools.GetPage(FixtureNotebook.TestVersion, textPageId, "all");
+            var after = PageReadTools.GetPage(textPageId, "all", FixtureNotebook.TestVersion);
             Assert.Contains("uat-run-mutated", after);        // mutation applied
             Assert.DoesNotContain("uat-run-original", after);  // old value gone
             Assert.Contains(pageTitle, after);                 // original title preserved

@@ -28,7 +28,7 @@ public static class ServerHost
             {
                 services.AddHostedService<OneNoteSessionLifetime>();
                 services
-                    .AddMcpServer()
+                    .AddMcpServer(options => options.ServerInstructions = ServerInstructions.Text)
                     .WithStdioServerTransport()
                     .WithToolsFromAssembly(typeof(ServerHost).Assembly);
             });

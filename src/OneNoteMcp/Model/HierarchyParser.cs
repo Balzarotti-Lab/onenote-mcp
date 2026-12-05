@@ -10,6 +10,26 @@ public sealed record NotebookInfo(
 /// <summary>A page matched by a search or hierarchy query, with its owning section.</summary>
 public sealed record PageMatch(string Id, string Title, string SectionId);
 
+/// <summary>A lean page entry for section listings: id, title, page level, last-modified time.</summary>
+public sealed record PageListEntry(string Id, string Title, int Level, string LastModified);
+
+/// <summary>
+/// A depth-limited hierarchy node (names and ids only). <see cref="Type"/> is the
+/// OneNote element kind (Notebook, SectionGroup, Section, or Page). <see cref="Children"/>
+/// is null when the node has no children within the requested depth.
+/// </summary>
+public sealed record HierarchyNode(
+    string Type, string Id, string Name, IReadOnlyList<HierarchyNode>? Children);
+
+/// <summary>
+/// A ranked page search hit, carrying both the owning section and notebook (id and name)
+/// so an agent can tell apart same-titled pages across notebooks without a second call.
+/// </summary>
+public sealed record PageHit(
+    string Id, string Title, string LastModified,
+    string SectionId, string SectionName,
+    string NotebookId, string NotebookName);
+
 /// <summary>
 /// Pure XML parsing of OneNote hierarchy documents. Matches by element/attribute
 /// LocalName so it is agnostic to the schema namespace, which varies across the
@@ -75,6 +95,147 @@ public static class HierarchyParser
                 SectionId: NearestSectionId(p)))
             .ToList();
     }
+
+    /// <summary>
+    /// Extracts a lean, paginated list of pages from a section's hierarchy XML:
+    /// id, title, page level, and last-modified time. <paramref name="offset"/> pages
+    /// are skipped and at most <paramref name="limit"/> are returned (limit &lt;= 0 means
+    /// "no limit"). Document order is preserved so paging is stable.
+    /// </summary>
+    public static IReadOnlyList<PageListEntry> ParsePageList(string hierarchyXml, int limit, int offset)
+    {
+        var root = XDocument.Parse(hierarchyXml).Root;
+        if (root is null) return Array.Empty<PageListEntry>();
+
+        IEnumerable<PageListEntry> pages = DescendantsByLocalName(root, "Page")
+            .Select(p => new PageListEntry(
+                Id: Attr(p, "ID"),
+                Title: Attr(p, "name"),
+                Level: ParseInt(Attr(p, "pageLevel"), 1),
+                LastModified: Attr(p, "lastModifiedTime")));
+
+        if (offset > 0) pages = pages.Skip(offset);
+        if (limit > 0) pages = pages.Take(limit);
+        return pages.ToList();
+    }
+
+    /// <summary>
+    /// Builds a depth-limited tree of the hierarchy (names and ids only), starting from
+    /// the immediate kind-children of the document root. <paramref name="depth"/> counts
+    /// levels of nodes (1 = just the top level, 2 = + their children, …); values below 1
+    /// are treated as 1. Only Notebook/SectionGroup/Section/Page elements are included.
+    /// </summary>
+    public static IReadOnlyList<HierarchyNode> ParseHierarchyTree(string hierarchyXml, int depth)
+    {
+        var root = XDocument.Parse(hierarchyXml).Root;
+        if (root is null) return Array.Empty<HierarchyNode>();
+        return BuildNodes(root, depth < 1 ? 1 : depth);
+    }
+
+    /// <summary>
+    /// Parses page search/hierarchy XML into ranked hits that carry the owning section
+    /// and notebook (id + name). Optionally filters to a notebook and/or section by id,
+    /// and to an inclusive date range on the created (<paramref name="useCreated"/>) or
+    /// modified time. Results are ordered by title match quality — exact title first,
+    /// then prefix, then substring, then the rest — and by title within each tier.
+    /// </summary>
+    public static IReadOnlyList<PageHit> ParsePageHits(
+        string hierarchyXml, string query,
+        string? notebookId = null, string? sectionId = null,
+        DateTimeOffset? start = null, DateTimeOffset? end = null, bool useCreated = false)
+    {
+        var root = XDocument.Parse(hierarchyXml).Root;
+        if (root is null) return Array.Empty<PageHit>();
+
+        var dateAttr = useCreated ? "dateTime" : "lastModifiedTime";
+        var q = (query ?? "").Trim();
+
+        return DescendantsByLocalName(root, "Page")
+            .Select(p =>
+            {
+                var section = p.Ancestors().FirstOrDefault(a => a.Name.LocalName == "Section");
+                var notebook = p.Ancestors().FirstOrDefault(a => a.Name.LocalName == "Notebook");
+                return new
+                {
+                    Hit = new PageHit(
+                        Id: Attr(p, "ID"),
+                        Title: Attr(p, "name"),
+                        LastModified: Attr(p, dateAttr),
+                        SectionId: section is null ? "" : Attr(section, "ID"),
+                        SectionName: section is null ? "" : Attr(section, "name"),
+                        NotebookId: notebook is null ? "" : Attr(notebook, "ID"),
+                        NotebookName: notebook is null ? "" : Attr(notebook, "name")),
+                    Date = ParseDateOrNull(Attr(p, dateAttr)),
+                };
+            })
+            .Where(x => string.IsNullOrEmpty(notebookId)
+                || string.Equals(x.Hit.NotebookId, notebookId, StringComparison.OrdinalIgnoreCase))
+            .Where(x => string.IsNullOrEmpty(sectionId)
+                || string.Equals(x.Hit.SectionId, sectionId, StringComparison.OrdinalIgnoreCase))
+            .Where(x => WithinOptionalRange(x.Date, start, end))
+            .Select(x => new { x.Hit, Rank = RankTitle(x.Hit.Title, q) })
+            .OrderBy(x => x.Rank)
+            .ThenBy(x => x.Hit.Title, StringComparer.OrdinalIgnoreCase)
+            .Select(x => x.Hit)
+            .ToList();
+    }
+
+    private static readonly string[] HierarchyKinds =
+        { "Notebook", "SectionGroup", "Section", "Page" };
+
+    /// <summary>Recursively builds hierarchy nodes from a parent's direct kind-children, bounded by depth.</summary>
+    private static IReadOnlyList<HierarchyNode> BuildNodes(XElement parent, int remainingDepth)
+    {
+        if (remainingDepth < 1) return Array.Empty<HierarchyNode>();
+
+        var nodes = new List<HierarchyNode>();
+        foreach (var child in parent.Elements()
+                     .Where(e => Array.IndexOf(HierarchyKinds, e.Name.LocalName) >= 0))
+        {
+            var kids = BuildNodes(child, remainingDepth - 1);
+            nodes.Add(new HierarchyNode(
+                Type: child.Name.LocalName,
+                Id: Attr(child, "ID"),
+                Name: Attr(child, "name"),
+                Children: kids.Count > 0 ? kids : null));
+        }
+        return nodes;
+    }
+
+    /// <summary>Scores a title against the query: 0 exact, 1 prefix, 2 substring, 3 otherwise.</summary>
+    private static int RankTitle(string title, string query)
+    {
+        if (string.IsNullOrEmpty(query)) return 3;
+        var t = title ?? "";
+        if (string.Equals(t, query, StringComparison.OrdinalIgnoreCase)) return 0;
+        if (t.StartsWith(query, StringComparison.OrdinalIgnoreCase)) return 1;
+        if (t.Contains(query, StringComparison.OrdinalIgnoreCase)) return 2;
+        return 3;
+    }
+
+    /// <summary>Parses an OneNote ISO-8601 timestamp, or returns null when absent/unparseable.</summary>
+    private static DateTimeOffset? ParseDateOrNull(string value)
+    {
+        if (string.IsNullOrEmpty(value)) return null;
+        return DateTimeOffset.TryParse(
+            value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var when)
+            ? when
+            : (DateTimeOffset?)null;
+    }
+
+    /// <summary>Inclusive range test with optional open bounds; a null date fails any set bound.</summary>
+    private static bool WithinOptionalRange(DateTimeOffset? when, DateTimeOffset? start, DateTimeOffset? end)
+    {
+        if (start is null && end is null) return true;
+        if (when is null) return false;
+        if (start is not null && when < start) return false;
+        if (end is not null && when > end) return false;
+        return true;
+    }
+
+    /// <summary>Parses an integer attribute value, returning <paramref name="fallback"/> when absent/invalid.</summary>
+    private static int ParseInt(string value, int fallback) =>
+        int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var n) ? n : fallback;
 
     /// <summary>
     /// Returns true when the OneNote ISO-8601 timestamp parses and falls within the

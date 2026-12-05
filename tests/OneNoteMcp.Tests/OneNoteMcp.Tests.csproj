@@ -14,6 +14,13 @@
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
     <PackageReference Include="xunit" Version="2.9.2" />
     <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+    <!--
+      SkiaSharp Linux native so ImageProcessing (downscale/encode) tests run on the
+      CI/dev Linux box without OneNote. The production win-x64 native ships via the
+      SkiaSharp reference in OneNoteMcp.csproj; the PDFium raster path is win-only
+      and is not exercised here (its pure math is tested separately).
+    -->
+    <PackageReference Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="2.88.8" />
   </ItemGroup>
 
   <ItemGroup>

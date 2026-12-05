@@ -22,7 +22,9 @@ public static class PageWriteTools
         "http://schemas.microsoft.com/office/onenote/2007/onenote";
 
     [McpServerTool(Name = "onenote_create_page")]
-    [Description("Creates a new page in a section and optionally sets its title. Returns the new page's object ID.")]
+    [Description(
+        "Creates a new (blank) page in a section and optionally sets its title; returns the new page's object ID. " +
+        "To add body content, follow with onenote_update_page (write the page XML). version is required.")]
     public static string CreatePage(
         [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
         [Description("OneNote object ID of the section to create the page in.")] string sectionId,
@@ -52,7 +54,10 @@ public static class PageWriteTools
         });
 
     [McpServerTool(Name = "onenote_update_page")]
-    [Description("Writes full OneNote page XML back to a page, applying the changes it carries.")]
+    [Description(
+        "Writes full OneNote page XML back to a page, applying the changes it carries. The write path for edits: first read " +
+        "the raw XML with onenote_get_page, modify it, then send it here. Note the COM XML cannot express table cell spans " +
+        "or floating-object layout, and ink is not writable as text. version is required.")]
     public static string UpdatePage(
         [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
         [Description("Full OneNote page XML (root <one:Page> carrying the page ID) to write.")] string pageXml) =>

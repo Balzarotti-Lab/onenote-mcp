@@ -232,10 +232,17 @@ public sealed class CompactPageParserTests
         Assert.True(table.HasHeader);
         Assert.Equal(2, table.Rows.Count);
 
-        var firstCell = table.Rows[0].Cells[0];
-        Assert.Equal("Name", firstCell.Text);
-        Assert.Null(firstCell.Items);
-        Assert.Equal("4", table.Rows[1].Cells[1].Text);
+        // A3: simple cells are bare strings, not {"text":…} objects.
+        Assert.Equal("Name", Assert.IsType<string>(table.Rows[0][0]));
+        Assert.Equal("4", Assert.IsType<string>(table.Rows[1][1]));
+
+        // The serialized rows are arrays of strings.
+        var json = SerializeAndParse(page);
+        var rows = json.GetProperty("outlines")[0].GetProperty("items")[0].GetProperty("rows");
+        Assert.Equal(JsonValueKind.Array, rows.ValueKind);
+        Assert.Equal(JsonValueKind.Array, rows[0].ValueKind);
+        Assert.Equal("Name", rows[0][0].GetString());
+        Assert.Equal("4", rows[1][1].GetString());
     }
 
     [Fact]
@@ -252,10 +259,16 @@ public sealed class CompactPageParserTests
         var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
 
         var table = Assert.IsType<TableItem>(page.Outlines.Single().Items.Single());
-        var cell = table.Rows[0].Cells[0];
-        Assert.Null(cell.Text);
+        // A3: a multi-paragraph cell falls back to the object form with items.
+        var cell = Assert.IsType<CompactCell>(table.Rows[0][0]);
         Assert.NotNull(cell.Items);
         Assert.Equal(2, cell.Items!.Count);
+
+        // Serialized: the rich cell is an object with "items", not a bare string.
+        var json = SerializeAndParse(page);
+        var cellJson = json.GetProperty("outlines")[0].GetProperty("items")[0].GetProperty("rows")[0][0];
+        Assert.Equal(JsonValueKind.Object, cellJson.ValueKind);
+        Assert.True(cellJson.TryGetProperty("items", out _));
     }
 
     [Fact]
@@ -559,9 +572,10 @@ public sealed class CompactPageParserTests
     }
 
     [Fact]
-    public void Acceptance_TablePage_NoUppercaseType_AndRatioUnderTenPercent()
+    public void Acceptance_TablePage_RowsAreStringArrays_AndRatioUnderFivePercent()
     {
         // A realistic table page echoing "Unlimited exposures in MF FPGA": 8 columns, ~20 rows.
+        // Includes empty cells so we verify they serialize as "" inside the row array.
         var sb = new StringBuilder();
         sb.Append("<one:OE><one:Table hasHeaderRow=\"true\">");
         sb.Append("<one:Columns>");
@@ -571,9 +585,13 @@ public sealed class CompactPageParserTests
         {
             sb.Append("<one:Row>");
             for (int c = 0; c < 8; c++)
+            {
+                // Every 7th cell is empty, to exercise the "" bare-string path.
+                var text = (r * 8 + c) % 7 == 0 ? "" : $"r{r}c{c}";
                 sb.Append($"<one:Cell><one:OEChildren><one:OE objectID=\"{{OE-{r}-{c}}}\" " +
                           $"author=\"Alex Johnson\" lastModifiedTime=\"2026-05-01T10:00:00.000Z\">" +
-                          $"<one:T><![CDATA[r{r}c{c}]]></one:T></one:OE></one:OEChildren></one:Cell>");
+                          $"<one:T><![CDATA[{text}]]></one:T></one:OE></one:OEChildren></one:Cell>");
+            }
             sb.Append("</one:Row>");
         }
         sb.Append("</one:Table></one:OE>");
@@ -581,15 +599,26 @@ public sealed class CompactPageParserTests
         var xml = Page(sb.ToString());
         var rawBytes = Encoding.UTF8.GetByteCount(xml);
 
-        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000, keepEmpty: true);
         var json = Serialize(page);
         var compactBytes = Encoding.UTF8.GetByteCount(json);
         var ratio = (double)compactBytes / rawBytes;
 
-        _output.WriteLine($"[table-page] raw={rawBytes} compact={compactBytes} ratio={ratio:P2} (target <= 10%)");
+        _output.WriteLine($"[table-page] raw={rawBytes} compact={compactBytes} ratio={ratio:P2} (target <= 5%)");
 
         Assert.DoesNotContain("\"Type\":", json);
-        Assert.True(ratio <= 0.10, $"table compact JSON was {ratio:P2} of raw XML; expected <= 10%.");
+        // No per-cell {"text":…} objects remain; rows are arrays of strings.
+        Assert.DoesNotContain("\"text\":", json);
+
+        var rows = JsonDocument.Parse(json).RootElement
+            .GetProperty("outlines")[0].GetProperty("items")[0].GetProperty("rows");
+        Assert.Equal(JsonValueKind.Array, rows.ValueKind);
+        Assert.Equal(JsonValueKind.Array, rows[0].ValueKind);
+        Assert.Equal(JsonValueKind.String, rows[0][0].ValueKind);
+        // The r0c0 cell was forced empty -> "".
+        Assert.Equal("", rows[0][0].GetString());
+
+        Assert.True(ratio <= 0.05, $"table compact JSON was {ratio:P2} of raw XML; expected <= 5%.");
     }
 
     [Fact]

@@ -41,7 +41,7 @@ public sealed class ToolVersionGateTests : IDisposable
         };
 
         // GetHierarchy is supported on 2016; the session must be keyed to its CLSID.
-        var result = HierarchyTools.GetHierarchy("2016", "node", "pages");
+        var result = HierarchyTools.GetHierarchy("node", "pages", "2016");
 
         Assert.Equal(Clsid2016, askedClsid, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("Notebooks", result);

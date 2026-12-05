@@ -16,24 +16,70 @@ namespace OneNoteMcp.Tools;
 public static class BinaryContentTools
 {
     [McpServerTool(Name = "onenote_get_binary_page_content")]
-    [Description("Fetches a page binary object by its callback ID, writes the decoded bytes to a file, and returns JSON {path, bytes}. Omit outputDir to write to a temp directory.")]
+    [Description(
+        "Fetches ONE image/file from a page by callback id OR by a full img: handle (img:{pageId}|{callbackId}, as emitted " +
+        "by onenote_get_page_structured), writes it to a file, and returns JSON {path,bytes[,width,height,format]}. " +
+        "Set maxDimension to downscale large images before viewing (saves tokens) and format=png|jpeg (+quality) to re-encode. " +
+        "Use only when you actually need to view the image. version is optional (auto-detected).")]
     public static string GetBinaryPageContent(
-        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
-        [Description("OneNote object ID of the page.")] string pageId,
-        [Description("Callback ID of the binary object (from the page XML's one:CallbackID).")] string callbackId,
+        [Description("OneNote object ID of the page. Optional if a full img: handle (which embeds the page id) is passed as callbackId.")] string pageId,
+        [Description("Callback id of the binary object, OR a full img: handle from the structured reader (img:{pageId}|{callbackId}).")] string callbackId,
+        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major, or a CLSID. Optional; auto-detected when omitted.")] string? version = null,
+        [Description("Optional: downscale so the image's longest side is at most this many pixels (never upscales). Images only.")] int? maxDimension = null,
+        [Description("Optional: re-encode the image to png or jpeg. When omitted, the original bytes are written unchanged.")] string? format = null,
+        [Description("JPEG quality 1-100 (ignored for png). Default 80.")] int quality = 80,
         [Description("Optional directory to write the decoded file to; created if missing. Defaults to a temp directory.")] string? outputDir = null) =>
-        ToolVersion.Guarded(version, Capability.GetBinaryPageContent, s =>
+        ToolVersion.GuardedAuto(version, Capability.GetBinaryPageContent, s =>
         {
-            var b64 = s.GetBinaryPageContent(pageId, callbackId);
+            // Accept either a bare callback id or a full "img:" handle (so clients need not
+            // split "img:{pageId}|{callbackId}" themselves).
+            if (!ImageHandle.TryParse(callbackId, out var handle))
+                throw new ArgumentException(
+                    $"'{callbackId}' is not a valid callback id or img: handle.", nameof(callbackId));
+            if (handle.IsObjectReference)
+                throw new ArgumentException(
+                    "This is an inline-image handle (img:…|obj:…): the bytes are embedded in the page XML, not fetchable " +
+                    "by callback. Use onenote_extract_page_files to get inline images instead.", nameof(callbackId));
+
+            var effectiveCallbackId = handle.CallbackId!;
+            var effectivePageId = string.IsNullOrWhiteSpace(handle.PageId) ? pageId : handle.PageId;
+
+            var b64 = s.GetBinaryPageContent(effectivePageId, effectiveCallbackId);
             // Convert.FromBase64String rejects stray whitespace/newlines, so strip all.
             var stripped = string.Concat(b64.Where(c => !char.IsWhiteSpace(c)));
             var bytes = Convert.FromBase64String(stripped);
 
-            var ext = BinaryExtractor.InferExtension(null, bytes);
-            var fileName = BinaryExtractor.BuildFileName("binary", 1, ext);
-            var path = BinaryExtractor.WriteBinary(BinaryExtractor.ResolveOutputDir(outputDir), fileName, bytes);
+            var dir = BinaryExtractor.ResolveOutputDir(outputDir);
 
-            return JsonSerializer.Serialize(new { path, bytes = bytes.Length });
+            // Downscale / re-encode only when asked AND the bytes decode as an image.
+            if (maxDimension.HasValue || !string.IsNullOrWhiteSpace(format))
+            {
+                try
+                {
+                    var processed = ImageProcessing.Downscale(bytes, maxDimension, format, quality);
+                    var ext = processed.Format == "jpeg" ? "jpg" : "png";
+                    var fileName = BinaryExtractor.BuildFileName("binary", 1, ext);
+                    var path = BinaryExtractor.WriteBinary(dir, fileName, processed.Bytes);
+                    return JsonSerializer.Serialize(new
+                    {
+                        path,
+                        bytes = processed.Bytes.Length,
+                        width = processed.Width,
+                        height = processed.Height,
+                        format = processed.Format,
+                    });
+                }
+                catch (ArgumentException)
+                {
+                    // Not a decodable image (e.g. a non-image attachment): fall through and
+                    // write the raw bytes unchanged rather than failing the fetch.
+                }
+            }
+
+            var rawExt = BinaryExtractor.InferExtension(null, bytes);
+            var rawName = BinaryExtractor.BuildFileName("binary", 1, rawExt);
+            var rawPath = BinaryExtractor.WriteBinary(dir, rawName, bytes);
+            return JsonSerializer.Serialize(new { path = rawPath, bytes = bytes.Length });
         });
 
     [McpServerTool(Name = "onenote_delete_page_content")]

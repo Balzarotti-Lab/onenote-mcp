@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Linq;
 using OneNoteMcp.Interop;
 using OneNoteMcp.Model;
@@ -60,6 +61,49 @@ internal static class ToolVersion
         ToolError.Guard(() =>
         {
             var (clsid, major) = Resolve(version);
+            if (!OneNoteCapabilities.Supports(major, cap))
+                throw new NotSupportedInVersionException(major, cap.ToString());
+            return body(OneNoteSession.For(clsid), major);
+        });
+
+    /// <summary>
+    /// Resolves a version like <see cref="Resolve"/>, but when the token is null/empty
+    /// it auto-detects the installed OneNote from the registry and uses that. Throws a
+    /// clear <see cref="ArgumentException"/> when nothing is supplied and detection
+    /// fails, so the caller knows to pass <c>version</c> explicitly. Used by the
+    /// reading/navigation tools where <c>version</c> is optional; export/mutation tools
+    /// keep <see cref="Resolve"/> and a required version by design.
+    /// </summary>
+    public static (string Clsid, int Major) ResolveOrDetect(string? version)
+    {
+        if (!string.IsNullOrWhiteSpace(version))
+            return Resolve(version);
+
+        var detected = OneNoteVersion.Detect()
+            ?? throw new ArgumentException(
+                "No OneNote version was supplied and none could be detected from the registry. " +
+                "Pass version explicitly (e.g. 2016, 2013, 2010, 2007).");
+        return Resolve(detected.Major.ToString(CultureInfo.InvariantCulture));
+    }
+
+    /// <summary>Auto-detecting counterpart of <see cref="Route"/>.</summary>
+    public static OneNoteSession RouteAuto(string? version, Capability cap)
+    {
+        var (clsid, major) = ResolveOrDetect(version);
+        if (!OneNoteCapabilities.Supports(major, cap))
+            throw new NotSupportedInVersionException(major, cap.ToString());
+        return OneNoteSession.For(clsid);
+    }
+
+    /// <summary>Auto-detecting counterpart of <see cref="Guarded(string, Capability, Func{OneNoteSession, string})"/>.</summary>
+    public static string GuardedAuto(string? version, Capability cap, Func<OneNoteSession, string> body) =>
+        ToolError.Guard(() => body(RouteAuto(version, cap)));
+
+    /// <summary>Auto-detecting counterpart that also passes the resolved OneNote major.</summary>
+    public static string GuardedAuto(string? version, Capability cap, Func<OneNoteSession, int, string> body) =>
+        ToolError.Guard(() =>
+        {
+            var (clsid, major) = ResolveOrDetect(version);
             if (!OneNoteCapabilities.Supports(major, cap))
                 throw new NotSupportedInVersionException(major, cap.ToString());
             return body(OneNoteSession.For(clsid), major);

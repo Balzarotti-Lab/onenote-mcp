@@ -173,4 +173,157 @@ public sealed class HierarchyParserTests
         var end = DateTimeOffset.MaxValue;
         Assert.Empty(HierarchyParser.ParsePagesByDate(NotebooksXml, start, end, useCreated: false));
     }
+
+    // --- A4: ParsePageList / ParseHierarchyTree / ParsePageHits ----------------------
+
+    [Fact]
+    public void ParsePageList_ReturnsIdTitleLevelLastModified()
+    {
+        var xml =
+            "<one:Notebooks xmlns:one=\"" + Ns + "\">" +
+            "<one:Notebook name=\"N\" ID=\"{N1}\"><one:Section name=\"S\" ID=\"{S1}\">" +
+            "<one:Page name=\"A\" ID=\"{P1}\" pageLevel=\"1\" lastModifiedTime=\"2026-01-01T00:00:00.000Z\" />" +
+            "<one:Page name=\"B\" ID=\"{P2}\" pageLevel=\"2\" lastModifiedTime=\"2026-02-01T00:00:00.000Z\" />" +
+            "</one:Section></one:Notebook></one:Notebooks>";
+
+        var pages = HierarchyParser.ParsePageList(xml, limit: 0, offset: 0);
+
+        Assert.Equal(2, pages.Count);
+        Assert.Equal("{P1}", pages[0].Id);
+        Assert.Equal("A", pages[0].Title);
+        Assert.Equal(1, pages[0].Level);
+        Assert.Equal("2026-01-01T00:00:00.000Z", pages[0].LastModified);
+        Assert.Equal(2, pages[1].Level);
+    }
+
+    [Fact]
+    public void ParsePageList_AppliesLimitAndOffset()
+    {
+        var xml =
+            "<one:Notebooks xmlns:one=\"" + Ns + "\"><one:Section ID=\"{S1}\">" +
+            "<one:Page name=\"A\" ID=\"{P1}\" />" +
+            "<one:Page name=\"B\" ID=\"{P2}\" />" +
+            "<one:Page name=\"C\" ID=\"{P3}\" />" +
+            "</one:Section></one:Notebooks>";
+
+        var page = HierarchyParser.ParsePageList(xml, limit: 1, offset: 1);
+
+        var only = Assert.Single(page);
+        Assert.Equal("{P2}", only.Id);
+    }
+
+    [Fact]
+    public void ParsePageList_DefaultsMissingLevelToOne()
+    {
+        var xml =
+            "<one:Notebooks xmlns:one=\"" + Ns + "\"><one:Section ID=\"{S1}\">" +
+            "<one:Page name=\"A\" ID=\"{P1}\" />" +
+            "</one:Section></one:Notebooks>";
+
+        var only = Assert.Single(HierarchyParser.ParsePageList(xml, 0, 0));
+        Assert.Equal(1, only.Level);
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_Depth1_ReturnsNotebooksWithoutChildren()
+    {
+        var tree = HierarchyParser.ParseHierarchyTree(PagesXml, depth: 1);
+
+        var nb = Assert.Single(tree);
+        Assert.Equal("Notebook", nb.Type);
+        Assert.Equal("Personal", nb.Name);
+        Assert.Null(nb.Children);
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_Depth2_IncludesSectionsAndGroupsButNotPages()
+    {
+        var tree = HierarchyParser.ParseHierarchyTree(PagesXml, depth: 2);
+
+        var nb = Assert.Single(tree);
+        Assert.NotNull(nb.Children);
+        Assert.Contains(nb.Children!, c => c.Type == "Section" && c.Name == "Sec1");
+        Assert.Contains(nb.Children!, c => c.Type == "SectionGroup" && c.Name == "Grp");
+        // Pages are one level deeper than depth 2 allows.
+        var sec1 = nb.Children!.Single(c => c.Name == "Sec1");
+        Assert.Null(sec1.Children);
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_Depth3_ReachesPages()
+    {
+        var tree = HierarchyParser.ParseHierarchyTree(PagesXml, depth: 3);
+
+        var sec1 = tree.Single().Children!.Single(c => c.Name == "Sec1");
+        Assert.NotNull(sec1.Children);
+        Assert.Contains(sec1.Children!, p => p.Type == "Page" && p.Name == "Page A");
+    }
+
+    private const string RankingXml =
+        "<one:Notebooks xmlns:one=\"" + Ns + "\">" +
+        "<one:Notebook name=\"Research\" ID=\"{N1}\">" +
+        "<one:Section name=\"Lab\" ID=\"{S1}\">" +
+        "<one:Page name=\"RNA observation summary\" ID=\"{P1}\" lastModifiedTime=\"2026-03-01T00:00:00.000Z\" />" +
+        "<one:Page name=\"RNA observation summary (draft)\" ID=\"{P2}\" lastModifiedTime=\"2026-03-02T00:00:00.000Z\" />" +
+        "</one:Section></one:Notebook>" +
+        "<one:Notebook name=\"Misc\" ID=\"{N2}\">" +
+        "<one:Section name=\"Notes\" ID=\"{S2}\">" +
+        "<one:Page name=\"Old RNA observation summary notes\" ID=\"{P3}\" lastModifiedTime=\"2026-01-15T00:00:00.000Z\" />" +
+        "<one:Page name=\"Unrelated\" ID=\"{P4}\" lastModifiedTime=\"2026-01-16T00:00:00.000Z\" />" +
+        "</one:Section></one:Notebook>" +
+        "</one:Notebooks>";
+
+    [Fact]
+    public void ParsePageHits_RanksExactTitleFirstAndCarriesNames()
+    {
+        var hits = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary");
+
+        // Exact title match ranks first.
+        Assert.Equal("{P1}", hits[0].Id);
+        Assert.Equal("Research", hits[0].NotebookName);
+        Assert.Equal("Lab", hits[0].SectionName);
+        Assert.Equal("{N1}", hits[0].NotebookId);
+        Assert.Equal("{S1}", hits[0].SectionId);
+
+        // Prefix match ("… (draft)") ranks above the mid-string match.
+        Assert.Equal("{P2}", hits[1].Id);
+        // The substring match comes before the non-matching page.
+        Assert.True(
+            hits.Select(h => h.Id).ToList().IndexOf("{P3}") <
+            hits.Select(h => h.Id).ToList().IndexOf("{P4}"));
+    }
+
+    [Fact]
+    public void ParsePageHits_ScopesToNotebookId()
+    {
+        var hits = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary", notebookId: "{N1}");
+
+        Assert.All(hits, h => Assert.Equal("{N1}", h.NotebookId));
+        Assert.Equal(2, hits.Count);
+    }
+
+    [Fact]
+    public void ParsePageHits_ScopesToSectionId()
+    {
+        // Scoping restricts to the section (the native FindPages does the text match);
+        // within the section, the title-matching page ranks ahead of the unrelated one.
+        var hits = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary", sectionId: "{S2}");
+
+        Assert.All(hits, h => Assert.Equal("{S2}", h.SectionId));
+        Assert.Equal("{P3}", hits[0].Id);
+        Assert.Contains(hits, h => h.Id == "{P4}");
+    }
+
+    [Fact]
+    public void ParsePageHits_FiltersByDateRange()
+    {
+        var start = DateTimeOffset.Parse("2026-02-01T00:00:00Z");
+        var end = DateTimeOffset.Parse("2026-12-31T00:00:00Z");
+
+        var hits = HierarchyParser.ParsePageHits(
+            RankingXml, "RNA observation summary", start: start, end: end);
+
+        // Only the two March pages fall in range; the January page is excluded.
+        Assert.Equal(new[] { "{P1}", "{P2}" }, hits.Select(h => h.Id).OrderBy(x => x).ToArray());
+    }
 }

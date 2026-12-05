@@ -9,48 +9,134 @@ using OneNoteMcp.Model;
 namespace OneNoteMcp.Tools;
 
 /// <summary>
-/// Read-only tools that surface the OneNote hierarchy: listing notebooks,
-/// returning raw hierarchy XML for a node, and searching for pages.
+/// Read-only tools that surface the OneNote hierarchy: listing notebooks and pages,
+/// returning a depth-limited tree or raw hierarchy XML for a node, and searching for
+/// pages. All of these accept an optional <c>version</c> (auto-detected when omitted).
 /// </summary>
 [McpServerToolType]
 [SupportedOSPlatform("windows")]
 public static class HierarchyTools
 {
     [McpServerTool(Name = "onenote_list_notebooks")]
-    [Description("Lists all open OneNote notebooks with their object IDs, names, paths, and flags.")]
+    [Description(
+        "Lists all open notebooks as compact JSON (id, name, path, lastModified, flags). Small. " +
+        "Start here to discover notebook ids, then onenote_list_hierarchy or onenote_list_pages to drill down. " +
+        "version is optional (auto-detected).")]
     public static string ListNotebooks(
-        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version) =>
-        ToolVersion.Guarded(version, Capability.GetHierarchy, s =>
+        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major, or a CLSID. Optional; auto-detected when omitted.")] string? version = null) =>
+        ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
             JsonSerializer.Serialize(HierarchyParser.ParseNotebooks(
                 s.GetHierarchy("", OneNoteScope.HsNotebooks, OneNoteXmlSchema.Xs2013))));
 
+    [McpServerTool(Name = "onenote_list_pages")]
+    [Description(
+        "Lists the pages of ONE section as compact JSON [{id,title,level,lastModified}], with limit/offset paging. " +
+        "Small and cheap — prefer this over onenote_get_hierarchy when you just need a section's pages. " +
+        "Usually followed by onenote_get_page_structured to read a page. version is optional (auto-detected).")]
+    public static string ListPages(
+        [Description("OneNote object ID of the section whose pages to list.")] string sectionId,
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
+        [Description("Maximum number of pages to return. Default 100; 0 or less means no limit.")] int limit = 100,
+        [Description("Number of pages to skip from the start, for paging. Default 0.")] int offset = 0) =>
+        ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
+        {
+            if (string.IsNullOrWhiteSpace(sectionId))
+                throw new ArgumentException("sectionId is required.", nameof(sectionId));
+            var xml = s.GetHierarchy(sectionId, OneNoteScope.HsPages, OneNoteXmlSchema.Xs2013);
+            return JsonSerializer.Serialize(HierarchyParser.ParsePageList(xml, limit, offset));
+        });
+
+    [McpServerTool(Name = "onenote_list_hierarchy")]
+    [Description(
+        "Returns a depth-limited tree of the hierarchy as compact JSON (names + ids only), much smaller than " +
+        "onenote_get_hierarchy's raw XML. depth 1 = notebooks, 2 = + sections, 3 = + pages. Use to map structure " +
+        "cheaply before drilling in. version is optional (auto-detected).")]
+    public static string ListHierarchy(
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
+        [Description("Tree depth: 1 = notebooks, 2 = + sections/section groups, 3 = + pages. Default 2. Clamped to 1..3.")] int depth = 2,
+        [Description("OneNote object ID to start from; empty string for the whole hierarchy root.")] string? startNodeId = null) =>
+        ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
+        {
+            var clamped = depth < 1 ? 1 : (depth > 3 ? 3 : depth);
+            // Fetch only as deep as requested: notebooks / sections / pages scope.
+            var scope = clamped switch
+            {
+                1 => OneNoteScope.HsNotebooks,
+                2 => OneNoteScope.HsSections,
+                _ => OneNoteScope.HsPages,
+            };
+            var xml = s.GetHierarchy(startNodeId ?? "", scope, OneNoteXmlSchema.Xs2013);
+            return JsonSerializer.Serialize(HierarchyParser.ParseHierarchyTree(xml, clamped));
+        });
+
     [McpServerTool(Name = "onenote_get_hierarchy")]
-    [Description("Returns raw OneNote hierarchy XML for a node ID at the given scope (notebooks|sections|pages).")]
+    [Description(
+        "Returns RAW OneNote hierarchy XML for a node at a scope (notebooks|sections|pages). Verbose. " +
+        "For reading structure prefer onenote_list_hierarchy / onenote_list_pages (compact JSON); use this only when " +
+        "you need the raw XML. version is optional (auto-detected).")]
     public static string GetHierarchy(
-        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
         [Description("OneNote object ID of the start node; empty string for the root.")] string nodeId,
-        [Description("Scope: notebooks, sections, or pages.")] string scope) =>
-        ToolVersion.Guarded(version, Capability.GetHierarchy, s =>
+        [Description("Scope: notebooks, sections, or pages.")] string scope,
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null) =>
+        ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
             s.GetHierarchy(nodeId ?? "", MapScope(scope), OneNoteXmlSchema.Xs2013));
 
     [McpServerTool(Name = "onenote_find_pages")]
-    [Description("Searches OneNote for pages matching a query; returns matching pages with id, title, and section id.")]
+    [Description(
+        "Searches OneNote for pages by title/content and returns compact JSON hits with notebook AND section names " +
+        "(so same-titled pages are distinguishable). Searches ALL open notebooks by default and can return many " +
+        "unrelated hits — pass notebookId or sectionId to scope it. Exact-title matches are ranked first. Optional " +
+        "startDate/endDate filter by modified (or created) date. Usually followed by onenote_get_page_structured. " +
+        "version is optional (auto-detected).")]
     public static string FindPages(
-        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
-        [Description("Search query text.")] string query) =>
-        ToolVersion.Guarded(version, Capability.FindPages, s =>
-            JsonSerializer.Serialize(HierarchyParser.ParsePages(
-                s.FindPages(query, OneNoteXmlSchema.Xs2013))));
+        [Description("Search query text (typically a page title).")] string query,
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
+        [Description("Optional notebook object ID to scope the search to.")] string? notebookId = null,
+        [Description("Optional section object ID to scope the search to (narrower than notebookId).")] string? sectionId = null,
+        [Description("Optional start of a date filter (inclusive), ISO 8601, e.g. 2026-01-01.")] string? startDate = null,
+        [Description("Optional end of a date filter (inclusive), ISO 8601. Requires startDate.")] string? endDate = null,
+        [Description("Which date the filter applies to: 'created' or 'modified'. Default 'modified'.")] string dateField = "modified") =>
+        ToolVersion.GuardedAuto(version, Capability.FindPages, s =>
+        {
+            // Scope the native search to the narrowest node available (section beats notebook).
+            var startNode = !string.IsNullOrWhiteSpace(sectionId) ? sectionId!
+                : !string.IsNullOrWhiteSpace(notebookId) ? notebookId!
+                : "";
+
+            DateTimeOffset? start = null, end = null;
+            if (!string.IsNullOrWhiteSpace(startDate))
+            {
+                start = ParseDate(startDate!, nameof(startDate));
+                end = string.IsNullOrWhiteSpace(endDate)
+                    ? DateTimeOffset.UtcNow
+                    : ParseDate(endDate!, nameof(endDate));
+                if (end < start)
+                    throw new ArgumentException(
+                        $"endDate '{end:O}' must not be earlier than startDate '{start:O}'.", nameof(endDate));
+            }
+            else if (!string.IsNullOrWhiteSpace(endDate))
+            {
+                throw new ArgumentException("endDate was given without startDate.", nameof(endDate));
+            }
+
+            var useCreated = MapDateField(dateField);
+            var xml = s.FindPages(query, OneNoteXmlSchema.Xs2013, startNode);
+            return JsonSerializer.Serialize(HierarchyParser.ParsePageHits(
+                xml, query, notebookId, sectionId, start, end, useCreated));
+        });
 
     [McpServerTool(Name = "onenote_find_pages_by_date")]
-    [Description("Finds pages whose created or modified date falls within a range; returns matching pages with id, title, and section id.")]
+    [Description(
+        "Finds pages whose created or modified date falls within a range; returns compact JSON (id, title, section id). " +
+        "Scope with notebookId to avoid scanning everything. For title search prefer onenote_find_pages. " +
+        "version is optional (auto-detected).")]
     public static string FindPagesByDate(
-        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
         [Description("Start of the range (inclusive), ISO 8601, e.g. 2024-01-01 or 2024-01-01T00:00:00Z.")] string startDate,
         [Description("End of the range (inclusive), ISO 8601. Optional; defaults to now (UTC).")] string? endDate = null,
         [Description("OneNote object ID of a notebook to scope the search to; empty string searches all notebooks.")] string? notebookId = null,
-        [Description("Which date to filter on: 'created' or 'modified'. Default 'modified'.")] string dateField = "modified") =>
-        ToolVersion.Guarded(version, Capability.GetHierarchy, s =>
+        [Description("Which date to filter on: 'created' or 'modified'. Default 'modified'.")] string dateField = "modified",
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null) =>
+        ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
         {
             var start = ParseDate(startDate, nameof(startDate));
             var end = string.IsNullOrWhiteSpace(endDate)
