@@ -94,4 +94,83 @@ public sealed class HierarchyParserTests
     {
         Assert.Empty(HierarchyParser.ParsePages(NotebooksXml));
     }
+
+    private const string DatedPagesXml =
+        "<?xml version=\"1.0\"?>" +
+        "<one:Notebooks xmlns:one=\"" + Ns + "\">" +
+        "<one:Notebook name=\"Personal\" ID=\"{N1}\" path=\"C:\\nb\\Personal\\\">" +
+        "<one:Section name=\"Sec1\" ID=\"{S1}\">" +
+        // Created early, modified recently.
+        "<one:Page name=\"Old Created\" ID=\"{P1}\" " +
+            "dateTime=\"2024-01-10T08:00:00.000Z\" lastModifiedTime=\"2024-06-15T09:00:00.000Z\" />" +
+        // Created and modified in the middle of the range.
+        "<one:Page name=\"Middle\" ID=\"{P2}\" " +
+            "dateTime=\"2024-03-01T08:00:00.000Z\" lastModifiedTime=\"2024-03-02T09:00:00.000Z\" />" +
+        // Created and modified after the range.
+        "<one:Page name=\"Future\" ID=\"{P3}\" " +
+            "dateTime=\"2025-01-01T08:00:00.000Z\" lastModifiedTime=\"2025-01-02T09:00:00.000Z\" />" +
+        // No date attributes at all.
+        "<one:Page name=\"Undated\" ID=\"{P4}\" />" +
+        "</one:Section>" +
+        "</one:Notebook>" +
+        "</one:Notebooks>";
+
+    [Fact]
+    public void ParsePagesByDate_FiltersByModifiedTimeByDefault()
+    {
+        var start = DateTimeOffset.Parse("2024-01-01T00:00:00Z");
+        var end = DateTimeOffset.Parse("2024-12-31T23:59:59Z");
+
+        var pages = HierarchyParser.ParsePagesByDate(DatedPagesXml, start, end, useCreated: false);
+
+        // Old Created was modified 2024-06-15 (in range); Middle modified 2024-03-02 (in range);
+        // Future modified 2025 (out); Undated has no date (skipped).
+        Assert.Equal(new[] { "{P1}", "{P2}" }, pages.Select(p => p.Id).OrderBy(id => id).ToArray());
+        Assert.Equal("{S1}", pages.First().SectionId);
+    }
+
+    [Fact]
+    public void ParsePagesByDate_FiltersByCreatedTimeWhenRequested()
+    {
+        var start = DateTimeOffset.Parse("2024-02-01T00:00:00Z");
+        var end = DateTimeOffset.Parse("2024-12-31T23:59:59Z");
+
+        var pages = HierarchyParser.ParsePagesByDate(DatedPagesXml, start, end, useCreated: true);
+
+        // Only Middle was created (dateTime) within the range.
+        var match = Assert.Single(pages);
+        Assert.Equal("{P2}", match.Id);
+        Assert.Equal("Middle", match.Title);
+    }
+
+    [Fact]
+    public void ParsePagesByDate_RangeBoundsAreInclusive()
+    {
+        var start = DateTimeOffset.Parse("2024-03-02T09:00:00Z");
+        var end = DateTimeOffset.Parse("2024-03-02T09:00:00Z");
+
+        var pages = HierarchyParser.ParsePagesByDate(DatedPagesXml, start, end, useCreated: false);
+
+        var match = Assert.Single(pages);
+        Assert.Equal("{P2}", match.Id);
+    }
+
+    [Fact]
+    public void ParsePagesByDate_SkipsPagesWithoutParseableDate()
+    {
+        var start = DateTimeOffset.MinValue;
+        var end = DateTimeOffset.MaxValue;
+
+        var pages = HierarchyParser.ParsePagesByDate(DatedPagesXml, start, end, useCreated: false);
+
+        Assert.DoesNotContain(pages, p => p.Id == "{P4}");
+    }
+
+    [Fact]
+    public void ParsePagesByDate_EmptyWhenNoPages()
+    {
+        var start = DateTimeOffset.MinValue;
+        var end = DateTimeOffset.MaxValue;
+        Assert.Empty(HierarchyParser.ParsePagesByDate(NotebooksXml, start, end, useCreated: false));
+    }
 }

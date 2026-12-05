@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml.Linq;
 
 namespace OneNoteMcp.Model;
@@ -48,6 +49,45 @@ public static class HierarchyParser
                 Title: Attr(p, "name"),
                 SectionId: NearestSectionId(p)))
             .ToList();
+    }
+
+    /// <summary>
+    /// Extracts the pages whose chosen date attribute falls within the inclusive
+    /// [<paramref name="start"/>, <paramref name="end"/>] range. When
+    /// <paramref name="useCreated"/> is true the page's creation time
+    /// (<c>dateTime</c>) is used; otherwise its last-modified time
+    /// (<c>lastModifiedTime</c>). Pages lacking a parseable date are skipped.
+    /// Each page's section is resolved from its nearest ancestor Section element.
+    /// </summary>
+    public static IReadOnlyList<PageMatch> ParsePagesByDate(
+        string hierarchyXml, DateTimeOffset start, DateTimeOffset end, bool useCreated)
+    {
+        var root = XDocument.Parse(hierarchyXml).Root;
+        if (root is null) return Array.Empty<PageMatch>();
+
+        var attributeName = useCreated ? "dateTime" : "lastModifiedTime";
+
+        return DescendantsByLocalName(root, "Page")
+            .Where(p => WithinRange(Attr(p, attributeName), start, end))
+            .Select(p => new PageMatch(
+                Id: Attr(p, "ID"),
+                Title: Attr(p, "name"),
+                SectionId: NearestSectionId(p)))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Returns true when the OneNote ISO-8601 timestamp parses and falls within the
+    /// inclusive range. Missing or unparseable timestamps return false.
+    /// </summary>
+    private static bool WithinRange(string value, DateTimeOffset start, DateTimeOffset end)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        if (!DateTimeOffset.TryParse(
+                value, CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind, out var when))
+            return false;
+        return when >= start && when <= end;
     }
 
     /// <summary>Enumerates the element and its descendants whose LocalName matches.</summary>
