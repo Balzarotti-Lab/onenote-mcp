@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
-using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
@@ -19,7 +20,22 @@ public sealed class CompactPage
     [JsonPropertyName("title")] public string Title { get; init; } = "";
     [JsonPropertyName("level")] public int Level { get; init; } = 1;
     [JsonPropertyName("outlines")] public IReadOnlyList<CompactOutline> Outlines { get; init; } = Array.Empty<CompactOutline>();
+
+    /// <summary>Page-level floating content that lives outside any outline (ink aggregates, floating images/files).</summary>
+    [JsonPropertyName("items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<object>? Items { get; init; }
+
+    /// <summary>Summary of anything skipped or not representable as text (kind → count). Absent when nothing was skipped.</summary>
+    [JsonPropertyName("unsupported")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, int>? Unsupported { get; init; }
+
     [JsonPropertyName("truncated")] public bool Truncated { get; init; }
+
+    [JsonPropertyName("truncatedReason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? TruncatedReason { get; init; }
 }
 
 /// <summary>A single OneNote text-box (<c>one:Outline</c>) with its layout and ordered items.</summary>
@@ -45,15 +61,20 @@ public sealed class CompactPosition
     [JsonPropertyName("y")] public double Y { get; init; }
 }
 
-/// <summary>Marker for every compact item; all implementors carry a <c>type</c> discriminator.</summary>
-public interface ICompactItem
+/// <summary>A bounding box in OneNote points (x, y = top-left; w, h = size).</summary>
+public sealed class CompactBbox
 {
-    [JsonPropertyName("type")]
-    [JsonPropertyOrder(-100)]
-    string Type { get; }
+    [JsonPropertyName("x")] public double X { get; init; }
+    [JsonPropertyName("y")] public double Y { get; init; }
+    [JsonPropertyName("w")] public double W { get; init; }
+    [JsonPropertyName("h")] public double H { get; init; }
 }
 
-/// <summary>Optional per-item provenance, emitted only under <c>detail="full"</c>.</summary>
+/// <summary>Pure marker for every compact item. The <c>type</c> discriminator lives on
+/// <see cref="CompactItemBase"/> only, so each item serializes exactly one <c>type</c> key.</summary>
+public interface ICompactItem { }
+
+/// <summary>Carries the single <c>type</c> discriminator plus optional per-item provenance (detail="full").</summary>
 public abstract class CompactItemBase : ICompactItem
 {
     [JsonPropertyName("type")][JsonPropertyOrder(-100)] public abstract string Type { get; }
@@ -106,6 +127,9 @@ public sealed class ListItem : CompactItemBase
 public sealed class ImageItem : CompactItemBase
 {
     public override string Type => "image";
+
+    /// <summary>Fetch handle "img:{pageId}|{callbackID}" (or "|obj:{objectID}" for inline images).
+    /// Pass the pageId + callbackID to onenote_get_binary_page_content to retrieve the pixels.</summary>
     [JsonPropertyName("handle")] public string Handle { get; init; } = "";
     [JsonPropertyName("layout")] public string Layout { get; init; } = "inline";
 
@@ -117,14 +141,16 @@ public sealed class ImageItem : CompactItemBase
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public double? Height { get; init; }
 
-    [JsonPropertyName("alt")] public string Alt { get; init; } = "";
+    [JsonPropertyName("alt")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Alt { get; init; }
 
     [JsonPropertyName("ocr")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Ocr { get; init; }
 }
 
-/// <summary>A table; cells hold nested item arrays so they can contain any content.</summary>
+/// <summary>A table; single-paragraph cells collapse to text, richer cells keep nested items.</summary>
 public sealed class TableItem : CompactItemBase
 {
     public override string Type => "table";
@@ -139,10 +165,16 @@ public sealed class CompactRow
     [JsonPropertyName("cells")] public IReadOnlyList<CompactCell> Cells { get; init; } = Array.Empty<CompactCell>();
 }
 
-/// <summary>A table cell holding an ordered list of nested items.</summary>
+/// <summary>A table cell. Single-paragraph cells use <c>text</c>; multi-item cells use <c>items</c>.</summary>
 public sealed class CompactCell
 {
-    [JsonPropertyName("items")] public IReadOnlyList<object> Items { get; init; } = Array.Empty<object>();
+    [JsonPropertyName("text")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
+
+    [JsonPropertyName("items")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<object>? Items { get; init; }
 }
 
 /// <summary>An embedded file attachment referenced by handle.</summary>
@@ -157,11 +189,20 @@ public sealed class AttachmentItem : CompactItemBase
     public string? Mime { get; init; }
 }
 
-/// <summary>A construct that cannot be represented as text (ink, audio, video, unknown).</summary>
+/// <summary>A construct that cannot be represented as text (ink, audio, video, unknown).
+/// Ink is aggregated: one item carries the total <c>count</c> and a combined <c>bbox</c>.</summary>
 public sealed class UnsupportedItem : CompactItemBase
 {
     public override string Type => "unsupported";
     [JsonPropertyName("kind")] public string Kind { get; init; } = "unknown";
+
+    [JsonPropertyName("count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Count { get; init; }
+
+    [JsonPropertyName("bbox")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CompactBbox? Bbox { get; init; }
 }
 
 // ─── Parser ─────────────────────────────────────────────────────────────────────
@@ -173,6 +214,18 @@ public sealed class UnsupportedItem : CompactItemBase
 /// </summary>
 public static class CompactPageParser
 {
+    /// <summary>Serializer options for the compact output: camelCase default, relaxed
+    /// escaping (literal &gt; ' "), nulls dropped. Items serialize by runtime type.</summary>
+    public static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>Local names of floating objects that can live directly under the page, outside any outline.</summary>
+    private static readonly string[] InkNames = { "InkDrawing", "InkParagraph", "InkWord" };
+
     /// <summary>Tracks the running item count against the cap and records truncation.</summary>
     private sealed class Budget
     {
@@ -190,37 +243,130 @@ public static class CompactPageParser
         public int Count { get; private set; }
     }
 
+    /// <summary>Shared parse state, threaded through the walk to keep method signatures small.</summary>
+    private sealed class Ctx
+    {
+        public required IReadOnlyDictionary<int, string> Styles { get; init; }
+        public required bool IncludeOcr { get; init; }
+        public required bool Full { get; init; }
+        public required bool KeepEmpty { get; init; }
+        public required string PageId { get; init; }
+        public required Budget Budget { get; init; }
+        public Dictionary<string, int> Unsupported { get; } = new();
+
+        public void NoteUnsupported(string kind, int count = 1) =>
+            Unsupported[kind] = Unsupported.TryGetValue(kind, out var n) ? n + count : count;
+    }
+
     /// <summary>
     /// Parses a OneNote page XML document into a <see cref="CompactPage"/>.
     /// </summary>
-    /// <param name="pageXml">Raw page XML (typically fetched with detail="all").</param>
+    /// <param name="pageXml">Raw page XML. Fetch WITHOUT binaryData so images carry CallbackIDs.</param>
     /// <param name="includeOcr">When true, joined OCR text is attached to images (never per-word boxes).</param>
     /// <param name="maxItems">Upper bound on total items; the result is marked truncated when hit.</param>
     /// <param name="detail">"compact" (default) or "full" (adds objectId/author/timestamp to items).</param>
-    public static CompactPage ParsePage(string pageXml, bool includeOcr, int maxItems, string detail = "compact")
+    /// <param name="keepEmpty">When true, empty paragraphs and empty rows are retained (layout-faithful).</param>
+    public static CompactPage ParsePage(
+        string pageXml, bool includeOcr, int maxItems, string detail = "compact", bool keepEmpty = false)
     {
         var root = XDocument.Parse(pageXml).Root
             ?? throw new ArgumentException("Page XML has no root element.", nameof(pageXml));
 
-        var full = string.Equals(detail, "full", StringComparison.OrdinalIgnoreCase);
-        var styles = ParseQuickStyles(root);
-        var budget = new Budget(maxItems);
+        var ctx = new Ctx
+        {
+            Styles = ParseQuickStyles(root),
+            IncludeOcr = includeOcr,
+            Full = string.Equals(detail, "full", StringComparison.OrdinalIgnoreCase),
+            KeepEmpty = keepEmpty,
+            PageId = Attr(root, "ID"),
+            Budget = new Budget(maxItems),
+        };
 
         var outlines = new List<CompactOutline>();
         foreach (var outline in TopLevelOutlines(root))
         {
-            if (budget.Truncated) break;
-            outlines.Add(BuildOutline(outline, styles, includeOcr, full, budget));
+            if (ctx.Budget.Truncated) break;
+            outlines.Add(BuildOutline(outline, ctx));
         }
+
+        // Page-level floating objects live OUTSIDE any outline and would otherwise be
+        // silently dropped (e.g. a handwriting-only page with hundreds of InkDrawings).
+        var floating = CollectFloating(root, ctx);
 
         return new CompactPage
         {
-            Id = Attr(root, "ID"),
+            Id = ctx.PageId,
             Title = Title(root),
             Level = ParseInt(Attr(root, "pageLevel")) ?? 1,
             Outlines = outlines,
-            Truncated = budget.Truncated,
+            Items = floating.Count > 0 ? floating : null,
+            Unsupported = ctx.Unsupported.Count > 0 ? new Dictionary<string, int>(ctx.Unsupported) : null,
+            Truncated = ctx.Budget.Truncated,
+            TruncatedReason = ctx.Budget.Truncated ? $"maxItems={maxItems} reached" : null,
         };
+    }
+
+    // ── Page-level floating content ─────────────────────────────────────────────
+
+    /// <summary>
+    /// Collects objects that sit outside every outline: ink (aggregated into one item
+    /// per page) plus floating images/attachments (converted normally). Anything found
+    /// here is also recorded in the page-level unsupported summary when not text-convertible.
+    /// </summary>
+    private static List<object> CollectFloating(XElement root, Ctx ctx)
+    {
+        var result = new List<object>();
+
+        // Ink: aggregate all page-level ink elements into a single item + a combined bbox.
+        var inkElems = InkNames
+            .SelectMany(n => Descendants(root, n))
+            .Where(e => !HasAncestor(e, "Outline"))
+            .ToList();
+        if (inkElems.Count > 0)
+        {
+            ctx.NoteUnsupported("ink", inkElems.Count);
+            if (ctx.Budget.TryTake())
+                result.Add(new UnsupportedItem { Kind = "ink", Count = inkElems.Count, Bbox = CombinedBbox(inkElems) });
+        }
+
+        // Floating images (outside any outline) are real content — convert, don't drop.
+        foreach (var image in Descendants(root, "Image").Where(e => !HasAncestor(e, "Outline")))
+        {
+            if (!ctx.Budget.TryTake()) break;
+            result.Add(BuildImage(image, ctx));
+        }
+
+        // Floating attachments.
+        foreach (var file in Descendants(root, "InsertedFile").Concat(Descendants(root, "MediaFile"))
+                     .Where(e => !HasAncestor(e, "Outline")))
+        {
+            if (!ctx.Budget.TryTake()) break;
+            result.Add(BuildAttachment(file));
+        }
+
+        return result;
+    }
+
+    /// <summary>Computes the union bounding box over elements carrying Position + Size children.</summary>
+    private static CompactBbox? CombinedBbox(IEnumerable<XElement> elems)
+    {
+        double minX = double.MaxValue, minY = double.MaxValue, maxX = double.MinValue, maxY = double.MinValue;
+        var any = false;
+        foreach (var e in elems)
+        {
+            var pos = DirectChildren(e, "Position").FirstOrDefault();
+            var size = DirectChildren(e, "Size").FirstOrDefault();
+            if (pos is null) continue;
+            var x = ParseDouble(Attr(pos, "x")) ?? 0;
+            var y = ParseDouble(Attr(pos, "y")) ?? 0;
+            var w = size is null ? 0 : ParseDouble(Attr(size, "width")) ?? 0;
+            var h = size is null ? 0 : ParseDouble(Attr(size, "height")) ?? 0;
+            minX = Math.Min(minX, x); minY = Math.Min(minY, y);
+            maxX = Math.Max(maxX, x + w); maxY = Math.Max(maxY, y + h);
+            any = true;
+        }
+        if (!any) return null;
+        return new CompactBbox { X = minX, Y = minY, W = maxX - minX, H = maxY - minY };
     }
 
     // ── Hierarchy walking ─────────────────────────────────────────────────────
@@ -229,12 +375,11 @@ public static class CompactPageParser
     private static IEnumerable<XElement> TopLevelOutlines(XElement root) =>
         Descendants(root, "Outline").Where(o => !HasAncestor(o, "Outline"));
 
-    private static CompactOutline BuildOutline(
-        XElement outline, IReadOnlyDictionary<int, string> styles, bool includeOcr, bool full, Budget budget)
+    private static CompactOutline BuildOutline(XElement outline, Ctx ctx)
     {
         var items = new List<ICompactItem>();
         foreach (var children in DirectChildren(outline, "OEChildren"))
-            WalkOeChildren(children, 0, styles, includeOcr, full, budget, items);
+            WalkOeChildren(children, 0, ctx, items);
 
         var position = DirectChildren(outline, "Position").FirstOrDefault();
         var size = DirectChildren(outline, "Size").FirstOrDefault();
@@ -250,71 +395,73 @@ public static class CompactPageParser
     }
 
     /// <summary>Walks the OEs directly under an OEChildren container at a given indent depth.</summary>
-    private static void WalkOeChildren(
-        XElement oeChildren, int indent, IReadOnlyDictionary<int, string> styles,
-        bool includeOcr, bool full, Budget budget, List<ICompactItem> sink)
+    private static void WalkOeChildren(XElement oeChildren, int indent, Ctx ctx, List<ICompactItem> sink)
     {
         foreach (var oe in DirectChildren(oeChildren, "OE"))
         {
-            if (budget.Truncated) return;
-            ProcessOe(oe, indent, styles, includeOcr, full, budget, sink);
+            if (ctx.Budget.Truncated) return;
+            ProcessOe(oe, indent, ctx, sink);
         }
     }
 
     /// <summary>Emits the item(s) for one OE, then recurses into any nested OEChildren.</summary>
-    private static void ProcessOe(
-        XElement oe, int indent, IReadOnlyDictionary<int, string> styles,
-        bool includeOcr, bool full, Budget budget, List<ICompactItem> sink)
+    private static void ProcessOe(XElement oe, int indent, Ctx ctx, List<ICompactItem> sink)
     {
-        var item = BuildItem(oe, indent, styles, includeOcr, full, budget);
+        var item = BuildItem(oe, indent, ctx);
         if (item is not null)
         {
-            if (!budget.TryTake()) return;
-            if (full) ApplyProvenance(item, oe);
+            if (!ctx.Budget.TryTake()) return;
+            if (ctx.Full) ApplyProvenance(item, oe);
             sink.Add(item);
         }
 
         // Nested OEChildren represent indented sub-content (sub-lists, grouped paras).
         foreach (var nested in DirectChildren(oe, "OEChildren"))
         {
-            if (budget.Truncated) return;
-            WalkOeChildren(nested, indent + 1, styles, includeOcr, full, budget, sink);
+            if (ctx.Budget.Truncated) return;
+            WalkOeChildren(nested, indent + 1, ctx, sink);
         }
     }
 
-    /// <summary>Resolves a single OE to its compact item, or null when it only groups children.</summary>
-    private static ICompactItem? BuildItem(
-        XElement oe, int indent, IReadOnlyDictionary<int, string> styles,
-        bool includeOcr, bool full, Budget budget)
+    /// <summary>Resolves a single OE to its compact item, or null when it only groups children / is empty.</summary>
+    private static ICompactItem? BuildItem(XElement oe, int indent, Ctx ctx)
     {
         // Ink first — an ink OE carries no usable text.
         if (DirectChildren(oe, "InkDrawing").Any() || DirectChildren(oe, "InkParagraph").Any()
             || DirectChildren(oe, "InkWord").Any())
-            return new UnsupportedItem { Kind = "ink" };
+        {
+            ctx.NoteUnsupported("ink");
+            return new UnsupportedItem { Kind = "ink", Count = 1 };
+        }
 
         var image = DirectChildren(oe, "Image").FirstOrDefault();
-        if (image is not null) return BuildImage(image, includeOcr);
+        if (image is not null) return BuildImage(image, ctx);
 
         var table = DirectChildren(oe, "Table").FirstOrDefault();
-        if (table is not null) return BuildTable(table, styles, includeOcr, full, budget);
+        if (table is not null) return BuildTable(table, ctx);
 
         var file = DirectChildren(oe, "InsertedFile").FirstOrDefault()
                    ?? DirectChildren(oe, "MediaFile").FirstOrDefault();
         if (file is not null) return BuildAttachment(file);
 
         var media = DirectChildren(oe, "MediaIndex").FirstOrDefault();
-        if (media is not null) return new UnsupportedItem { Kind = "media" };
+        if (media is not null) { ctx.NoteUnsupported("media"); return new UnsupportedItem { Kind = "media", Count = 1 }; }
 
         // Text-bearing OE (paragraph / heading / list item).
         var text = ExtractText(oe);
         var list = DirectChildren(oe, "List").FirstOrDefault();
+        var hasT = DirectChildren(oe, "T").Any();
+
+        // Pure grouping OE (no text run at all): no own item; children are walked by caller.
+        if (!hasT && text.Length == 0) return null;
+
+        // Empty text run: drop by default; keep only when layout-faithful output is requested.
+        if (text.Length == 0 && !ctx.KeepEmpty) return null;
+
         if (list is not null)
             return BuildListItem(list, indent, text);
 
-        if (text.Length == 0 && !DirectChildren(oe, "T").Any())
-            return null; // Pure grouping OE: no own item, children handled by caller.
-
-        var styleName = ResolveStyleName(oe, styles);
+        var styleName = ResolveStyleName(oe, ctx.Styles);
         var headingLevel = HeadingLevel(styleName);
         return headingLevel is int level
             ? new HeadingItem { Level = level, Text = text }
@@ -337,16 +484,23 @@ public static class CompactPageParser
         return new ListItem { List = "bullet", Indent = indent, Text = text };
     }
 
-    private static ImageItem BuildImage(XElement image, bool includeOcr)
+    private static ImageItem BuildImage(XElement image, Ctx ctx)
     {
         var callbackId = DirectChildren(image, "CallbackID").FirstOrDefault() is { } cb
             ? Attr(cb, "callbackID")
             : "";
+        var objectId = Attr(image, "objectID");
         var size = DirectChildren(image, "Size").FirstOrDefault();
         var floating = DirectChildren(image, "Position").Any();
 
+        // Handle must be round-trippable: onenote_get_binary_page_content needs pageId + callbackID.
+        // Inline images (binary in <one:Data>, no CallbackID) fall back to the objectID reference.
+        var handle = callbackId.Length > 0
+            ? $"img:{ctx.PageId}|{callbackId}"
+            : $"img:{ctx.PageId}|obj:{objectId}";
+
         string? ocr = null;
-        if (includeOcr)
+        if (ctx.IncludeOcr)
         {
             // Join only OCRText values; per-word OCRToken boxes are never emitted.
             var parts = Descendants(image, "OCRText")
@@ -356,19 +510,21 @@ public static class CompactPageParser
             if (parts.Length > 0) ocr = string.Join(" ", parts);
         }
 
+        var alt = Attr(image, "alt");
+        if (alt.Length == 0) alt = Attr(image, "altText");
+
         return new ImageItem
         {
-            Handle = $"img:{callbackId}",
+            Handle = handle,
             Layout = floating ? "floating" : "inline",
             Width = size is null ? null : ParseDouble(Attr(size, "width")),
             Height = size is null ? null : ParseDouble(Attr(size, "height")),
-            Alt = Attr(image, "alt"),
+            Alt = alt.Length == 0 ? null : alt,
             Ocr = ocr,
         };
     }
 
-    private static TableItem BuildTable(
-        XElement table, IReadOnlyDictionary<int, string> styles, bool includeOcr, bool full, Budget budget)
+    private static TableItem BuildTable(XElement table, Ctx ctx)
     {
         var columnDefs = DirectChildren(table, "Columns").FirstOrDefault();
         var declaredColumns = columnDefs is null ? 0 : DirectChildren(columnDefs, "Column").Count();
@@ -378,16 +534,23 @@ public static class CompactPageParser
         foreach (var row in DirectChildren(table, "Row"))
         {
             var cells = new List<CompactCell>();
+            var rowHasContent = false;
             foreach (var cell in DirectChildren(row, "Cell"))
             {
                 var cellItems = new List<ICompactItem>();
                 foreach (var children in DirectChildren(cell, "OEChildren"))
-                    WalkOeChildren(children, 0, styles, includeOcr, full, budget, cellItems);
-                cells.Add(new CompactCell { Items = cellItems });
+                    WalkOeChildren(children, 0, ctx, cellItems);
+
+                cells.Add(FlattenCell(cellItems, ctx));
+                if (cellItems.Count > 0) rowHasContent = true;
             }
             maxCells = Math.Max(maxCells, cells.Count);
-            rows.Add(new CompactRow { Cells = cells });
-            if (budget.Truncated) break;
+
+            // Drop fully empty rows by default; keep for layout-faithful output.
+            if (rowHasContent || ctx.KeepEmpty)
+                rows.Add(new CompactRow { Cells = cells });
+
+            if (ctx.Budget.Truncated) break;
         }
 
         return new TableItem
@@ -396,6 +559,16 @@ public static class CompactPageParser
             HasHeader = AttrBool(table, "hasHeaderRow"),
             Rows = rows,
         };
+    }
+
+    /// <summary>Collapses a single-paragraph cell to a bare <c>text</c>; richer cells keep their items.</summary>
+    private static CompactCell FlattenCell(List<ICompactItem> items, Ctx ctx)
+    {
+        if (items.Count == 0)
+            return new CompactCell { Text = "" };
+        if (items.Count == 1 && !ctx.Full && items[0] is ParagraphItem p)
+            return new CompactCell { Text = p.Text };
+        return new CompactCell { Items = items.Cast<object>().ToList() };
     }
 
     private static AttachmentItem BuildAttachment(XElement file)

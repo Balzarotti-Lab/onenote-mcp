@@ -15,6 +15,7 @@ namespace OneNoteMcp.Tests;
 public sealed class CompactPageParserTests
 {
     private const string Ns = "http://schemas.microsoft.com/office/onenote/2013/onenote";
+    private const string PageId = "{PAGE}";
     private readonly ITestOutputHelper _output;
 
     public CompactPageParserTests(ITestOutputHelper output) => _output = output;
@@ -22,7 +23,7 @@ public sealed class CompactPageParserTests
     /// <summary>Wraps body XML in a Page with a standard QuickStyleDef table and a single outline.</summary>
     private static string Page(string outlineBody, string pageAttrs = "", string extraStyles = "") =>
         "<?xml version=\"1.0\"?>" +
-        $"<one:Page xmlns:one=\"{Ns}\" ID=\"{{PAGE}}\" name=\"Weekly notes\" pageLevel=\"1\" {pageAttrs}>" +
+        $"<one:Page xmlns:one=\"{Ns}\" ID=\"{PageId}\" name=\"Weekly notes\" pageLevel=\"1\" {pageAttrs}>" +
         "<one:QuickStyleDef index=\"0\" name=\"p\"/>" +
         "<one:QuickStyleDef index=\"1\" name=\"h1\"/>" +
         "<one:QuickStyleDef index=\"2\" name=\"h2\"/>" +
@@ -36,11 +37,20 @@ public sealed class CompactPageParserTests
         "</one:Outline>" +
         "</one:Page>";
 
-    private static JsonElement SerializeAndParse(CompactPage page)
-    {
-        var json = JsonSerializer.Serialize(page);
-        return JsonDocument.Parse(json).RootElement;
-    }
+    /// <summary>Wraps raw page-level body (no outline) directly under one:Page — for floating-object fixtures.</summary>
+    private static string BarePage(string pageBody, string pageAttrs = "") =>
+        "<?xml version=\"1.0\"?>" +
+        $"<one:Page xmlns:one=\"{Ns}\" ID=\"{PageId}\" name=\"Floating\" pageLevel=\"1\" {pageAttrs}>" +
+        "<one:QuickStyleDef index=\"0\" name=\"p\"/>" +
+        "<one:Title><one:OE><one:T><![CDATA[Floating]]></one:T></one:OE></one:Title>" +
+        pageBody +
+        "</one:Page>";
+
+    private static string Serialize(CompactPage page) =>
+        JsonSerializer.Serialize(page, CompactPageParser.SerializerOptions);
+
+    private static JsonElement SerializeAndParse(CompactPage page) =>
+        JsonDocument.Parse(Serialize(page)).RootElement;
 
     [Fact]
     public void Paragraph_PlainText()
@@ -83,7 +93,6 @@ public sealed class CompactPageParserTests
     [Fact]
     public void ListItem_Numbered_CarriesNumberAndIndent()
     {
-        // Outer numbered item with a nested numbered sub-item (indent 1).
         var xml = Page(
             "<one:OE><one:List><one:Number n=\"1\"/></one:List><one:T><![CDATA[Top]]></one:T>" +
             "<one:OEChildren>" +
@@ -111,7 +120,7 @@ public sealed class CompactPageParserTests
     public void Image_NoOcr_EmitsHandleGeometryNoOcrField()
     {
         var xml = Page(
-            "<one:OE><one:Image alt=\"whiteboard sketch\">" +
+            "<one:OE><one:Image alt=\"whiteboard sketch\" objectID=\"{IMG-1}\">" +
             "<one:CallbackID callbackID=\"{CB-1}\"/>" +
             "<one:Size width=\"320.0\" height=\"180.0\"/>" +
             "<one:OCRData><one:OCRText><![CDATA[hidden ocr]]></one:OCRText>" +
@@ -120,14 +129,13 @@ public sealed class CompactPageParserTests
         var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
 
         var img = Assert.IsType<ImageItem>(page.Outlines.Single().Items.Single());
-        Assert.Equal("img:{CB-1}", img.Handle);
+        Assert.Equal("img:{PAGE}|{CB-1}", img.Handle);
         Assert.Equal("inline", img.Layout);
         Assert.Equal(320.0, img.Width);
         Assert.Equal(180.0, img.Height);
         Assert.Equal("whiteboard sketch", img.Alt);
         Assert.Null(img.Ocr);
 
-        // And confirm no ocr key leaks into the JSON.
         var json = SerializeAndParse(page);
         var imgJson = json.GetProperty("outlines")[0].GetProperty("items")[0];
         Assert.False(imgJson.TryGetProperty("ocr", out _));
@@ -137,7 +145,7 @@ public sealed class CompactPageParserTests
     public void Image_WithOcr_JoinsTextButNeverTokenBoxes()
     {
         var xml = Page(
-            "<one:OE><one:Image alt=\"\">" +
+            "<one:OE><one:Image alt=\"\" objectID=\"{IMG-2}\">" +
             "<one:CallbackID callbackID=\"{CB-2}\"/>" +
             "<one:Size width=\"100.0\" height=\"50.0\"/>" +
             "<one:OCRData>" +
@@ -152,8 +160,7 @@ public sealed class CompactPageParserTests
         var img = Assert.IsType<ImageItem>(page.Outlines.Single().Items.Single());
         Assert.Equal("Quarterly revenue chart", img.Ocr);
 
-        // The full serialized JSON must not contain OCR token geometry anywhere.
-        var json = JsonSerializer.Serialize(page);
+        var json = Serialize(page);
         Assert.DoesNotContain("OCRToken", json);
         Assert.DoesNotContain("region", json);
         Assert.DoesNotContain("\"x\":10", json);
@@ -163,7 +170,7 @@ public sealed class CompactPageParserTests
     public void Image_FloatingLayout_DetectedFromPosition()
     {
         var xml = Page(
-            "<one:OE><one:Image alt=\"\">" +
+            "<one:OE><one:Image alt=\"\" objectID=\"{IMG-3}\">" +
             "<one:Position x=\"12.0\" y=\"24.0\"/>" +
             "<one:CallbackID callbackID=\"{CB-3}\"/>" +
             "<one:Size width=\"64.0\" height=\"64.0\"/>" +
@@ -175,7 +182,36 @@ public sealed class CompactPageParserTests
     }
 
     [Fact]
-    public void Table_RowsCellsAndNestedItems()
+    public void Image_InlineWithoutCallback_FallsBackToObjectIdHandle()
+    {
+        // Inline images fetched with binaryData have no CallbackID; the handle must still
+        // be round-trippable via the objectID reference.
+        var xml = Page(
+            "<one:OE><one:Image alt=\"\" objectID=\"{IMG-INLINE}\">" +
+            "<one:Size width=\"10.0\" height=\"10.0\"/>" +
+            "<one:Data><![CDATA[iVBORw0KGgo=]]></one:Data>" +
+            "</one:Image></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var img = Assert.IsType<ImageItem>(page.Outlines.Single().Items.Single());
+        Assert.Equal("img:{PAGE}|obj:{IMG-INLINE}", img.Handle);
+    }
+
+    [Fact]
+    public void Image_AltTextAttribute_Supported()
+    {
+        var xml = Page(
+            "<one:OE><one:Image altText=\"alt via altText\" objectID=\"{IMG-ALT}\">" +
+            "<one:CallbackID callbackID=\"{CB-ALT}\"/>" +
+            "</one:Image></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var img = Assert.IsType<ImageItem>(page.Outlines.Single().Items.Single());
+        Assert.Equal("alt via altText", img.Alt);
+    }
+
+    [Fact]
+    public void Table_SingleParagraphCells_CollapseToText()
     {
         var xml = Page(
             "<one:OE><one:Table hasHeaderRow=\"true\">" +
@@ -197,9 +233,29 @@ public sealed class CompactPageParserTests
         Assert.Equal(2, table.Rows.Count);
 
         var firstCell = table.Rows[0].Cells[0];
-        var cellPara = Assert.IsType<ParagraphItem>(firstCell.Items.Single());
-        Assert.Equal("Name", cellPara.Text);
-        Assert.Equal("4", Assert.IsType<ParagraphItem>(table.Rows[1].Cells[1].Items.Single()).Text);
+        Assert.Equal("Name", firstCell.Text);
+        Assert.Null(firstCell.Items);
+        Assert.Equal("4", table.Rows[1].Cells[1].Text);
+    }
+
+    [Fact]
+    public void Table_RichCell_KeepsItems()
+    {
+        // A cell with two paragraphs cannot collapse to a single text value.
+        var xml = Page(
+            "<one:OE><one:Table>" +
+            "<one:Row><one:Cell><one:OEChildren>" +
+            "<one:OE><one:T><![CDATA[line one]]></one:T></one:OE>" +
+            "<one:OE><one:T><![CDATA[line two]]></one:T></one:OE>" +
+            "</one:OEChildren></one:Cell></one:Row>" +
+            "</one:Table></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var table = Assert.IsType<TableItem>(page.Outlines.Single().Items.Single());
+        var cell = table.Rows[0].Cells[0];
+        Assert.Null(cell.Text);
+        Assert.NotNull(cell.Items);
+        Assert.Equal(2, cell.Items!.Count);
     }
 
     [Fact]
@@ -232,7 +288,7 @@ public sealed class CompactPageParserTests
     }
 
     [Fact]
-    public void Ink_EmitsUnsupportedMarker()
+    public void Ink_InsideOutline_EmitsUnsupportedMarkerAndSummary()
     {
         var xml = Page(
             "<one:OE><one:InkParagraph><one:CallbackID callbackID=\"{INK}\"/></one:InkParagraph></one:OE>" +
@@ -247,6 +303,9 @@ public sealed class CompactPageParserTests
             Assert.Equal("unsupported", u.Type);
             Assert.Equal("ink", u.Kind);
         }
+
+        Assert.NotNull(page.Unsupported);
+        Assert.Equal(2, page.Unsupported!["ink"]);
     }
 
     [Fact]
@@ -261,7 +320,7 @@ public sealed class CompactPageParserTests
     }
 
     [Fact]
-    public void Truncation_StopsAtMaxItemsAndSetsFlag()
+    public void Truncation_StopsAtMaxItemsAndSetsFlagWithReason()
     {
         var body = string.Concat(Enumerable.Range(0, 10).Select(i =>
             $"<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[Para {i}]]></one:T></one:OE>"));
@@ -271,14 +330,21 @@ public sealed class CompactPageParserTests
 
         Assert.True(page.Truncated);
         Assert.Equal(3, page.Outlines.Sum(o => o.Items.Count));
+        Assert.NotNull(page.TruncatedReason);
+        Assert.Contains("3", page.TruncatedReason!);
+
+        // The reason must surface in the serialized JSON.
+        var json = Serialize(page);
+        Assert.Contains("truncatedReason", json);
     }
 
     [Fact]
-    public void NotTruncated_WhenUnderCap()
+    public void NotTruncated_WhenUnderCap_NoReason()
     {
         var xml = Page("<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[only one]]></one:T></one:OE>");
         var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
         Assert.False(page.Truncated);
+        Assert.Null(page.TruncatedReason);
     }
 
     [Fact]
@@ -294,7 +360,6 @@ public sealed class CompactPageParserTests
         Assert.Equal("Ada", p.Author);
         Assert.Equal("2026-01-02T03:04:05.000Z", p.LastModified);
 
-        // Compact (default) must NOT carry provenance.
         var compact = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
         var cp = Assert.IsType<ParagraphItem>(compact.Outlines.Single().Items.Single());
         Assert.Null(cp.ObjectId);
@@ -317,11 +382,219 @@ public sealed class CompactPageParserTests
         Assert.Equal(468.0, outline.Width);
     }
 
+    // ── Round-2 acceptance tests (from the three live fixtures) ─────────────────
+
+    [Fact]
+    public void Acceptance_InkOnlyPage_AggregatesUnsupportedAndNeverLooksEmpty()
+    {
+        // "RNA observation summary": entirely handwriting — many page-level InkDrawings
+        // directly under one:Page, outside any outline.
+        var ink = string.Concat(Enumerable.Range(0, 347).Select(i =>
+            $"<one:InkDrawing><one:Position x=\"{i}.0\" y=\"{i * 2}.0\"/>" +
+            $"<one:Size width=\"20.0\" height=\"10.0\"/><one:CallbackID callbackID=\"{{INK-{i}}}\"/></one:InkDrawing>"));
+        var xml = BarePage(ink);
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        // One aggregated item, NOT 347 separate ones.
+        var floating = page.Items;
+        Assert.NotNull(floating);
+        var json = SerializeAndParse(page);
+        var items = json.GetProperty("items");
+        Assert.Equal(1, items.GetArrayLength());
+
+        var only = items[0];
+        Assert.Equal("unsupported", only.GetProperty("type").GetString());
+        Assert.Equal("ink", only.GetProperty("kind").GetString());
+        Assert.Equal(347, only.GetProperty("count").GetInt32());
+        Assert.True(only.TryGetProperty("bbox", out var bbox));
+        Assert.True(bbox.TryGetProperty("w", out _));
+
+        // Page-level unsupported summary present.
+        Assert.True(json.TryGetProperty("unsupported", out var summary));
+        Assert.Equal(347, summary.GetProperty("ink").GetInt32());
+
+        // Never looks empty: there IS content to report.
+        Assert.NotNull(page.Unsupported);
+        Assert.Equal(347, page.Unsupported!["ink"]);
+    }
+
+    [Fact]
+    public void Acceptance_NoUnsupportedSummary_WhenNothingSkipped()
+    {
+        var xml = Page("<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[plain text only]]></one:T></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        Assert.Null(page.Unsupported);
+        Assert.Null(page.Items);
+        var json = Serialize(page);
+        Assert.DoesNotContain("unsupported", json);
+    }
+
+    [Fact]
+    public void Acceptance_FloatingImage_OutsideOutline_IsConvertedNotDropped()
+    {
+        var xml = BarePage(
+            "<one:Image alt=\"floating figure\" objectID=\"{IMG-FLOAT}\">" +
+            "<one:Position x=\"50.0\" y=\"60.0\"/>" +
+            "<one:CallbackID callbackID=\"{CB-FLOAT}\"/>" +
+            "<one:Size width=\"120.0\" height=\"90.0\"/>" +
+            "</one:Image>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var floating = Assert.Single(page.Items!);
+        var img = Assert.IsType<ImageItem>(floating);
+        Assert.Equal("img:{PAGE}|{CB-FLOAT}", img.Handle);
+    }
+
+    [Fact]
+    public void Acceptance_EveryImageHasNonEmptyRoundTrippableHandle()
+    {
+        var body = string.Concat(Enumerable.Range(0, 4).Select(i =>
+            $"<one:OE><one:Image alt=\"\" objectID=\"{{IMG-{i}}}\">" +
+            $"<one:CallbackID callbackID=\"{{CB-{i}}}\"/>" +
+            $"<one:Size width=\"100.0\" height=\"80.0\"/></one:Image></one:OE>"));
+        var xml = Page(body);
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var images = page.Outlines.SelectMany(o => o.Items).OfType<ImageItem>().ToList();
+        Assert.Equal(4, images.Count);
+        foreach (var img in images)
+        {
+            Assert.False(string.IsNullOrEmpty(img.Handle));
+            Assert.NotEqual("img:", img.Handle);
+            // Round-trippable: handle encodes pageId + a callback/object reference.
+            var payload = img.Handle["img:".Length..];
+            var parts = payload.Split('|');
+            Assert.Equal(2, parts.Length);
+            Assert.Equal("{PAGE}", parts[0]);
+            Assert.False(string.IsNullOrEmpty(parts[1]));
+        }
+
+        Assert.DoesNotContain("\"handle\":\"img:\"", Serialize(page));
+    }
+
+    [Fact]
+    public void Acceptance_NoItemHasBothTypeAndUppercaseType()
+    {
+        // A page that exercises every item kind.
+        var xml = Page(
+            "<one:OE quickStyleIndex=\"2\"><one:T><![CDATA[Heading]]></one:T></one:OE>" +
+            "<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[Paragraph]]></one:T></one:OE>" +
+            "<one:OE><one:List><one:Bullet/></one:List><one:T><![CDATA[Bullet]]></one:T></one:OE>" +
+            "<one:OE><one:Image alt=\"\" objectID=\"{IMG}\"><one:CallbackID callbackID=\"{CB}\"/></one:Image></one:OE>" +
+            "<one:OE><one:Table><one:Row><one:Cell><one:OEChildren>" +
+            "<one:OE><one:T><![CDATA[cell]]></one:T></one:OE></one:OEChildren></one:Cell></one:Row></one:Table></one:OE>" +
+            "<one:OE><one:InkDrawing/></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var json = Serialize(page);
+        Assert.Contains("\"type\":", json);
+        Assert.DoesNotContain("\"Type\":", json);
+    }
+
+    [Fact]
+    public void Acceptance_RelaxedEncoder_LeavesAngleBracketsAndQuotesLiteral()
+    {
+        var xml = Page(
+            "<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[a > b and it's \"quoted\"]]></one:T></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var json = Serialize(page);
+        Assert.Contains("a > b", json);
+        Assert.Contains("it's", json);
+        Assert.DoesNotContain("\\u003E", json);
+        Assert.DoesNotContain("\\u0027", json);
+    }
+
+    [Fact]
+    public void Acceptance_EmptyParagraphsAndRows_DroppedByDefault_KeptWithKeepEmpty()
+    {
+        var xml = Page(
+            "<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[real text]]></one:T></one:OE>" +
+            "<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[]]></one:T></one:OE>" +
+            "<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[   ]]></one:T></one:OE>");
+        var defaultPage = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+        Assert.Single(defaultPage.Outlines.Single().Items);
+
+        var kept = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000, keepEmpty: true);
+        Assert.Equal(3, kept.Outlines.Single().Items.Count);
+    }
+
+    [Fact]
+    public void Acceptance_EmptyTableRow_DroppedByDefault_KeptWithKeepEmpty()
+    {
+        var xml = Page(
+            "<one:OE><one:Table>" +
+            "<one:Row><one:Cell><one:OEChildren><one:OE><one:T><![CDATA[data]]></one:T></one:OE></one:OEChildren></one:Cell></one:Row>" +
+            "<one:Row><one:Cell><one:OEChildren></one:OEChildren></one:Cell></one:Row>" +
+            "</one:Table></one:OE>");
+
+        var defaultTable = Assert.IsType<TableItem>(
+            CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000).Outlines.Single().Items.Single());
+        Assert.Single(defaultTable.Rows);
+
+        var keptTable = Assert.IsType<TableItem>(
+            CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000, keepEmpty: true).Outlines.Single().Items.Single());
+        Assert.Equal(2, keptTable.Rows.Count);
+    }
+
+    [Fact]
+    public void Acceptance_TextPlusImagePage_NoOcr_IsUnderFourKilobytes()
+    {
+        // Mirrors the live "2026-11-24 Drift measurement" page: some text + 4 images, no OCR.
+        var sb = new StringBuilder();
+        for (int i = 0; i < 8; i++)
+            sb.Append($"<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[Measurement note {i}: drift observed across the run, values recorded.]]></one:T></one:OE>");
+        for (int i = 0; i < 4; i++)
+            sb.Append($"<one:OE><one:Image alt=\"\" objectID=\"{{IMG-{i}}}\">" +
+                      $"<one:CallbackID callbackID=\"{{CB-{i}}}\"/>" +
+                      $"<one:Size width=\"468.0\" height=\"300.0\"/></one:Image></one:OE>");
+
+        var xml = Page(sb.ToString());
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+        var bytes = Encoding.UTF8.GetByteCount(Serialize(page));
+
+        _output.WriteLine($"[text+image no-ocr] compact JSON bytes = {bytes} (target < 4096)");
+        Assert.True(bytes < 4096, $"compact JSON was {bytes} bytes; expected < ~4 KB.");
+    }
+
+    [Fact]
+    public void Acceptance_TablePage_NoUppercaseType_AndRatioUnderTenPercent()
+    {
+        // A realistic table page echoing "Unlimited exposures in MF FPGA": 8 columns, ~20 rows.
+        var sb = new StringBuilder();
+        sb.Append("<one:OE><one:Table hasHeaderRow=\"true\">");
+        sb.Append("<one:Columns>");
+        for (int c = 0; c < 8; c++) sb.Append($"<one:Column index=\"{c}\" width=\"60\"/>");
+        sb.Append("</one:Columns>");
+        for (int r = 0; r < 20; r++)
+        {
+            sb.Append("<one:Row>");
+            for (int c = 0; c < 8; c++)
+                sb.Append($"<one:Cell><one:OEChildren><one:OE objectID=\"{{OE-{r}-{c}}}\" " +
+                          $"author=\"Alex Johnson\" lastModifiedTime=\"2026-05-01T10:00:00.000Z\">" +
+                          $"<one:T><![CDATA[r{r}c{c}]]></one:T></one:OE></one:OEChildren></one:Cell>");
+            sb.Append("</one:Row>");
+        }
+        sb.Append("</one:Table></one:OE>");
+
+        var xml = Page(sb.ToString());
+        var rawBytes = Encoding.UTF8.GetByteCount(xml);
+
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+        var json = Serialize(page);
+        var compactBytes = Encoding.UTF8.GetByteCount(json);
+        var ratio = (double)compactBytes / rawBytes;
+
+        _output.WriteLine($"[table-page] raw={rawBytes} compact={compactBytes} ratio={ratio:P2} (target <= 10%)");
+
+        Assert.DoesNotContain("\"Type\":", json);
+        Assert.True(ratio <= 0.10, $"table compact JSON was {ratio:P2} of raw XML; expected <= 10%.");
+    }
+
     [Fact]
     public void SizeRatio_TypicalPage_CompactIsAtMost15PercentOfRawXml()
     {
-        // A representative page: 4 images (each with OCR text + per-word OCR token
-        // boxes, the single biggest source of raw-XML bloat) and ~10 paragraphs.
         var sb = new StringBuilder();
         for (int i = 0; i < 10; i++)
         {
@@ -334,7 +607,6 @@ public sealed class CompactPageParserTests
         for (int i = 0; i < 4; i++)
         {
             var tokens = new StringBuilder();
-            // ~25 per-word OCR token boxes per image — the noise the compact format drops.
             for (int w = 0; w < 25; w++)
                 tokens.Append($"<one:OCRToken region=\"{w}\" x=\"{w * 13}\" y=\"{i * 40}\" width=\"12\" height=\"10\" " +
                               $"baseline=\"{i * 40 + 9}\"><![CDATA[word{w}]]></one:OCRToken>");
@@ -352,14 +624,12 @@ public sealed class CompactPageParserTests
         var rawBytes = Encoding.UTF8.GetByteCount(xml);
 
         var page = CompactPageParser.ParsePage(xml, includeOcr: true, maxItems: 2000);
-        var json = JsonSerializer.Serialize(page);
+        var json = Serialize(page);
         var compactBytes = Encoding.UTF8.GetByteCount(json);
 
         var ratio = (double)compactBytes / rawBytes;
 
-        // Default read (OCR text omitted) — the typical reading path, for reference.
-        var compactNoOcr = JsonSerializer.Serialize(
-            CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000));
+        var compactNoOcr = Serialize(CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000));
         var noOcrBytes = Encoding.UTF8.GetByteCount(compactNoOcr);
 
         _output.WriteLine($"[size-ratio] raw XML bytes        = {rawBytes}");
@@ -368,7 +638,6 @@ public sealed class CompactPageParserTests
         _output.WriteLine($"[size-ratio] compact JSON (no-ocr)= {noOcrBytes}");
         _output.WriteLine($"[size-ratio] compact/raw (no-ocr) = {(double)noOcrBytes / rawBytes:P2}");
 
-        // Sanity: all 14 items present, OCR included, no token boxes leaked.
         Assert.Equal(14, page.Outlines.Sum(o => o.Items.Count));
         Assert.DoesNotContain("OCRToken", json);
         Assert.True(ratio <= 0.15, $"compact JSON was {ratio:P2} of raw XML ({compactBytes}/{rawBytes}); expected <= 15%.");

@@ -30,13 +30,17 @@ public static class PageReadTools
         [Description("OneNote object ID of the page.")] string pageId,
         [Description("Detail level: compact (default) or full (adds objectId, author, and timestamps to items).")] string detail = "compact",
         [Description("When true, joined OCR text is attached to images. Per-word OCR boxes are never emitted. Default false.")] bool includeOcr = false,
+        [Description("When true, empty paragraphs and empty table rows are retained (layout-faithful). Default false.")] bool keepEmpty = false,
         [Description("Maximum number of items to emit; the result is marked truncated when exceeded. Default 2000.")] int maxItems = 2000) =>
         ToolVersion.Guarded(version, Capability.GetPageContent, s =>
         {
-            // Always fetch with detail="all" so image callbacks and table content are present.
-            var xml = s.GetPageContent(pageId, PageInfoMapper.MapDetail("all"), OneNoteXmlSchema.Xs2013);
-            var page = CompactPageParser.ParsePage(xml, includeOcr, maxItems, detail);
-            return JsonSerializer.Serialize(page);
+            // Fetch with detail="fileType" (structure + CallbackIDs) and NOT binaryData: the
+            // binaryData flag inlines image bytes into <one:Data> and suppresses <one:CallbackID>,
+            // which would leave image handles unresolvable. Structural XML (outlines, OEs, images
+            // with CallbackID, tables) is returned regardless of these flags.
+            var xml = s.GetPageContent(pageId, PageInfoMapper.MapDetail("fileType"), OneNoteXmlSchema.Xs2013);
+            var page = CompactPageParser.ParsePage(xml, includeOcr, maxItems, detail, keepEmpty);
+            return JsonSerializer.Serialize(page, CompactPageParser.SerializerOptions);
         });
 
     [McpServerTool(Name = "onenote_get_page_info")]
