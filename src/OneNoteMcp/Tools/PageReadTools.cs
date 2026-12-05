@@ -23,6 +23,22 @@ public static class PageReadTools
         ToolVersion.Guarded(version, Capability.GetPageContent, s =>
             s.GetPageContent(pageId, PageInfoMapper.MapDetail(detail), OneNoteXmlSchema.Xs2013));
 
+    [McpServerTool(Name = "onenote_get_page_structured")]
+    [Description("Returns a page as compact JSON — typically 10x smaller than onenote_get_page. Text, headings, lists, tables, and image handles. Use this for reading; use onenote_get_page for raw-XML edits.")]
+    public static string GetPageStructured(
+        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
+        [Description("OneNote object ID of the page.")] string pageId,
+        [Description("Detail level: compact (default) or full (adds objectId, author, and timestamps to items).")] string detail = "compact",
+        [Description("When true, joined OCR text is attached to images. Per-word OCR boxes are never emitted. Default false.")] bool includeOcr = false,
+        [Description("Maximum number of items to emit; the result is marked truncated when exceeded. Default 2000.")] int maxItems = 2000) =>
+        ToolVersion.Guarded(version, Capability.GetPageContent, s =>
+        {
+            // Always fetch with detail="all" so image callbacks and table content are present.
+            var xml = s.GetPageContent(pageId, PageInfoMapper.MapDetail("all"), OneNoteXmlSchema.Xs2013);
+            var page = CompactPageParser.ParsePage(xml, includeOcr, maxItems, detail);
+            return JsonSerializer.Serialize(page);
+        });
+
     [McpServerTool(Name = "onenote_get_page_info")]
     [Description("Returns summary metadata (id, title, timestamps, author, level) for a OneNote page.")]
     public static string GetPageInfo(
