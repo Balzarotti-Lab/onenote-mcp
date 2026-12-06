@@ -130,7 +130,10 @@ def s_d7(c, cfg, args):
 
 def s_d14(c, cfg, args):
     tree, err, _ = c.call_json("onenote_list_hierarchy", {"depth": 3})
-    bad = [n["name"] for n in walk(tree) if isinstance(tree, list) and any(ord(ch) < 32 for ch in n.get("name", ""))] \
+    if isinstance(tree, list):
+        subs = [n for n in walk(tree) if n.get("type") == "Page" and n.get("level")]
+        rec("d14", "sub-pages carry level in list_hierarchy (report)", "INFO", f"{len(subs)} sub-pages with level")
+    bad = [n["name"] for n in walk(tree) if isinstance(tree, list) and (any(ord(ch) < 32 for ch in n.get("name", "")) or "^J" in n.get("name", ""))] \
         if isinstance(tree, list) else []
     rec("d14", "names free of control characters (OneNote ^J)", "PASS" if not bad else "FAIL", f"{len(bad)} offenders: {bad[:3]}")
 
@@ -156,8 +159,8 @@ def s_ink(c, cfg, args):
     rec("ink", "D12 includeImage returns inline image content", "PASS" if (not e4 and len(c.last_images) >= 1) else "FAIL",
         f"{len(c.last_images)} image block(s)")
     pc = p.get("pageCount", 1)
-    rec("ink", "D13 pageCount (hint should mention extra pages if >1)", "WARN" if pc > 1 else "INFO",
-        f"pageCount={pc}")
+    rec("ink", "D13 pageCount (hint should mention extra pages if >1)", "INFO",
+        f"pageCount={pc} (informational; the hint check below is the pass/fail)")
     hint_ok = 'pages=' in (json.loads(text).get('hint', '') if text.lstrip().startswith('{') else '')
     rec("ink", "D13 hint tells the agent to check pageCount / pages=\"all\"", "PASS" if hint_ok else "FAIL")
     if pc > 1:

@@ -447,4 +447,29 @@ public sealed class HierarchyParserTests
         var unlimited = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary", limit: 0);
         Assert.Equal(all.Count, unlimited.Count);
     }
+
+    // ── D14 / sub-page level ────────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("Atracciones^J paseos y otros", "Atracciones paseos y otros")]
+    [InlineData("Line one\nline two", "Line one line two")]
+    [InlineData("Plain name", "Plain name")]
+    [InlineData("  spaced   out  ", "spaced out")]
+    public void CleanName_NormalizesEncodedLineBreaks(string raw, string expected) =>
+        Assert.Equal(expected, HierarchyParser.CleanName(raw));
+
+    [Fact]
+    public void ListHierarchy_CleansNames_AndMarksSubPageLevel()
+    {
+        var xml = "<one:Notebooks xmlns:one=\"http://schemas.microsoft.com/office/onenote/2013/onenote\">" +
+                  "<one:Notebook ID=\"{N}\" name=\"NB\"><one:Section ID=\"{S}\" name=\"Atracciones^J paseos\">" +
+                  "<one:Page ID=\"{P1}\" name=\"Top\" pageLevel=\"1\"/>" +
+                  "<one:Page ID=\"{P2}\" name=\"Sub\" pageLevel=\"2\"/>" +
+                  "</one:Section></one:Notebook></one:Notebooks>";
+        var tree = HierarchyParser.ParseHierarchyTree(xml, 3);
+        var sec = tree.Single().Children!.Single();
+        Assert.Equal("Atracciones paseos", sec.Name);
+        Assert.Null(sec.Children!.Single(p => p.Name == "Top").Level);   // top-level page: no level key
+        Assert.Equal(2, sec.Children!.Single(p => p.Name == "Sub").Level);
+    }
 }

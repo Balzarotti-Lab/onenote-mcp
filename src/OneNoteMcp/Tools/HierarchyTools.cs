@@ -65,7 +65,8 @@ public static class HierarchyTools
         "is the number of levels returned below the start point; nodes deeper than depth are never returned. From the " +
         "root (no startNodeId): depth 1 = notebooks, 2 = + their sections/section groups, 3 = + the next level (pages " +
         "under a section, or a section nested inside a section group). With startNodeId set, depth counts levels below " +
-        "THAT node (e.g. a section at depth 1 returns its pages). Use to map structure cheaply before drilling in. " +
+        "THAT node (e.g. a section at depth 1 returns its pages). Sub-pages carry \"level\" (2 or 3); a page without it is top-level. " +
+        "Names have encoded line breaks (shown by OneNote as \"^J\") replaced by a space. Use to map structure cheaply before drilling in. " +
         "version is optional (auto-detected).")]
     public static string ListHierarchy(
         [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,

@@ -16,10 +16,11 @@ public sealed record PageListEntry(string Id, string Title, int Level, string La
 /// <summary>
 /// A depth-limited hierarchy node (names and ids only). <see cref="Type"/> is the
 /// OneNote element kind (Notebook, SectionGroup, Section, or Page). <see cref="Children"/>
-/// is null when the node has no children within the requested depth.
+/// is null when the node has no children within the requested depth. <see cref="Level"/> is set
+/// only for sub-pages (pageLevel &gt; 1) so the flat page list keeps its nesting; absent = top-level page.
 /// </summary>
 public sealed record HierarchyNode(
-    string Type, string Id, string Name, IReadOnlyList<HierarchyNode>? Children);
+    string Type, string Id, string Name, IReadOnlyList<HierarchyNode>? Children, int? Level = null);
 
 /// <summary>
 /// A ranked page search hit, carrying both the owning section and notebook (id and name)
@@ -46,7 +47,7 @@ public static class HierarchyParser
         return DescendantsByLocalName(root, "Notebook")
             .Select(n => new NotebookInfo(
                 Id: Attr(n, "ID"),
-                Name: Attr(n, "name"),
+                Name: CleanName(Attr(n, "name")),
                 Path: Attr(n, "path"),
                 LastModified: Attr(n, "lastModifiedTime"),
                 IsReadOnly: AttrBool(n, "readOnly"),
@@ -66,7 +67,7 @@ public static class HierarchyParser
         return DescendantsByLocalName(root, "Page")
             .Select(p => new PageMatch(
                 Id: Attr(p, "ID"),
-                Title: Attr(p, "name"),
+                Title: CleanName(Attr(p, "name")),
                 SectionId: NearestSectionId(p)))
             .ToList();
     }
@@ -91,7 +92,7 @@ public static class HierarchyParser
             .Where(p => WithinRange(Attr(p, attributeName), start, end))
             .Select(p => new PageMatch(
                 Id: Attr(p, "ID"),
-                Title: Attr(p, "name"),
+                Title: CleanName(Attr(p, "name")),
                 SectionId: NearestSectionId(p)))
             .ToList();
     }
@@ -110,7 +111,7 @@ public static class HierarchyParser
         IEnumerable<PageListEntry> pages = DescendantsByLocalName(root, "Page")
             .Select(p => new PageListEntry(
                 Id: Attr(p, "ID"),
-                Title: Attr(p, "name"),
+                Title: CleanName(Attr(p, "name")),
                 Level: ParseInt(Attr(p, "pageLevel"), 1),
                 LastModified: Attr(p, "lastModifiedTime")));
 
@@ -181,12 +182,12 @@ public static class HierarchyParser
                 {
                     Hit = new PageHit(
                         Id: Attr(p, "ID"),
-                        Title: Attr(p, "name"),
+                        Title: CleanName(Attr(p, "name")),
                         LastModified: Attr(p, dateAttr),
                         SectionId: section is null ? "" : Attr(section, "ID"),
-                        SectionName: section is null ? "" : Attr(section, "name"),
+                        SectionName: section is null ? "" : CleanName(Attr(section, "name")),
                         NotebookId: notebook is null ? "" : Attr(notebook, "ID"),
-                        NotebookName: notebook is null ? "" : Attr(notebook, "name")),
+                        NotebookName: notebook is null ? "" : CleanName(Attr(notebook, "name"))),
                     Date = ParseDateOrNull(Attr(p, dateAttr)),
                 };
             })
@@ -219,10 +220,33 @@ public static class HierarchyParser
             nodes.Add(new HierarchyNode(
                 Type: child.Name.LocalName,
                 Id: Attr(child, "ID"),
-                Name: Attr(child, "name"),
-                Children: kids.Count > 0 ? kids : null));
+                Name: CleanName(Attr(child, "name")),
+                Children: kids.Count > 0 ? kids : null,
+                Level: child.Name.LocalName == "Page" && ParseInt(Attr(child, "pageLevel"), 1) > 1
+                    ? ParseInt(Attr(child, "pageLevel"), 1)
+                    : null));
         }
         return nodes;
+    }
+
+    /// <summary>
+    /// Makes a node name readable in compact output: OneNote stores an in-name line break as a control
+    /// character that displays as the two characters "^J" (D14). Control characters and a literal "^J"/"^M"
+    /// become a single space and whitespace runs collapse. Applied to compact/listing output only; the raw
+    /// get_hierarchy XML is never altered, and ids are never touched.
+    /// </summary>
+    internal static string CleanName(string name)
+    {
+        if (string.IsNullOrEmpty(name)) return name ?? "";
+        var sb = new System.Text.StringBuilder(name.Length);
+        for (var i = 0; i < name.Length; i++)
+        {
+            var c = name[i];
+            if (c == '^' && i + 1 < name.Length && (name[i + 1] == 'J' || name[i + 1] == 'M')) { sb.Append(' '); i++; }
+            else if (char.IsControl(c)) sb.Append(' ');
+            else sb.Append(c);
+        }
+        return System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"\s{2,}", " ").Trim();
     }
 
     /// <summary>Scores a title against the query: 0 exact, 1 prefix, 2 substring, 3 otherwise.</summary>
