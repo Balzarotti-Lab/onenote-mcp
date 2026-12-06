@@ -305,7 +305,7 @@ failures are **returned** in the tool result as human-readable text (see
 | --- | --- | --- |
 | `onenote_list_notebooks` | *(none)* | Compact JSON of open notebooks: `id`, `name`, `path`, flags. |
 | `onenote_list_pages` | `sectionId`, `limit?`, `offset?` | Compact JSON `[{id,title,level,lastModified}]` for one section, with paging. |
-| `onenote_list_hierarchy` | `depth?` (1–3), `startNodeId?` | Depth-limited tree (names + ids only) as compact JSON; much smaller than raw XML. Sub-pages carry `level`; encoded line breaks (`^J`) in names become spaces. |
+| `onenote_list_hierarchy` | `depth?` (1–3), `startNodeId?` | Depth-limited tree (names + ids only) as compact JSON; much smaller than raw XML. Sub-pages carry `level`. |
 | `onenote_get_hierarchy` | `nodeId` (empty = root), `scope` (`notebooks`\|`sections`\|`pages`) | Raw OneNote hierarchy XML. |
 | `onenote_find_pages` | `query`, `notebookId?`, `sectionId?`, `startDate?`, `endDate?`, `dateField?` | Ranked hits (exact title first) with notebook **and** section names; scope to cut unrelated hits. |
 | `onenote_find_pages_by_date` | `startDate`, `endDate?`, `notebookId?`, `dateField?` | Pages whose created/modified date is in range: `id`, `title`, `sectionId`. |

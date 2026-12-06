@@ -165,7 +165,7 @@ fetched, then cut by depth.
 `get_page_structured(collapseInk=false)` folds ink-only outlines into one aggregate ink item (D11);
 page with no content gets `"empty":true` (D15); ink hint now says to check `pageCount` and use `pages="all"` (D13);
 `render_page(includeImage=false)` additionally returns inline image content, max 4 images / 3 MB (D12; the tool now returns
-`CallToolResult`, text block identical to before). Local QA loop: `scripts/Install-Build.ps1`, `scripts/qa/live_qa.py`
+`CallToolResult`, text block identical to before). D14 closed by design: the "^J" in a section name is literal stored data (raw XML + file path), not an encoded newline; only real control chars are replaced in compact output. `list_hierarchy` page nodes carry `level` for sub-pages. Local QA loop: `scripts/Install-Build.ps1`, `scripts/qa/live_qa.py`
 (see `docs/local-dev-setup.md`). The cloud session can cross-build win-x64 (`EnableWindowsTargeting=true`); a local
 Claude Code session on the PC installs the zip and runs the QA.
 

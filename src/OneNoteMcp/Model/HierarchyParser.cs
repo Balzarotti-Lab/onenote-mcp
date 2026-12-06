@@ -230,22 +230,16 @@ public static class HierarchyParser
     }
 
     /// <summary>
-    /// Makes a node name readable in compact output: OneNote stores an in-name line break as a control
-    /// character that displays as the two characters "^J" (D14). Control characters and a literal "^J"/"^M"
-    /// become a single space and whitespace runs collapse. Applied to compact/listing output only; the raw
-    /// get_hierarchy XML is never altered, and ids are never touched.
+    /// Replaces real control characters (e.g. an actual line feed) in a node name with a space so compact output
+    /// stays on one line. A literal "^J" is NOT touched: live OneNote data showed such a name is stored that way
+    /// (raw XML attribute and file path both contain it), so it is the section's true name (D14, closed by design).
+    /// Raw get_hierarchy XML and ids are never altered.
     /// </summary>
     internal static string CleanName(string name)
     {
         if (string.IsNullOrEmpty(name)) return name ?? "";
         var sb = new System.Text.StringBuilder(name.Length);
-        for (var i = 0; i < name.Length; i++)
-        {
-            var c = name[i];
-            if (c == '^' && i + 1 < name.Length && (name[i + 1] == 'J' || name[i + 1] == 'M')) { sb.Append(' '); i++; }
-            else if (char.IsControl(c)) sb.Append(' ');
-            else sb.Append(c);
-        }
+        foreach (var c in name) sb.Append(char.IsControl(c) ? ' ' : c);
         return System.Text.RegularExpressions.Regex.Replace(sb.ToString(), @"\s{2,}", " ").Trim();
     }
 

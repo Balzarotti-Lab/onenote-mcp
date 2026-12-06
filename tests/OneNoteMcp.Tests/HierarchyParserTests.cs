@@ -451,15 +451,15 @@ public sealed class HierarchyParserTests
     // ── D14 / sub-page level ────────────────────────────────────────────────────
 
     [Theory]
-    [InlineData("Atracciones^J paseos y otros", "Atracciones paseos y otros")]
+    [InlineData("Atracciones^J paseos y otros", "Atracciones^J paseos y otros")]   // literal ^J is real data, kept
     [InlineData("Line one\nline two", "Line one line two")]
     [InlineData("Plain name", "Plain name")]
     [InlineData("  spaced   out  ", "spaced out")]
-    public void CleanName_NormalizesEncodedLineBreaks(string raw, string expected) =>
+    public void CleanName_ReplacesControlCharsOnly(string raw, string expected) =>
         Assert.Equal(expected, HierarchyParser.CleanName(raw));
 
     [Fact]
-    public void ListHierarchy_CleansNames_AndMarksSubPageLevel()
+    public void ListHierarchy_KeepsLiteralCaretJ_AndMarksSubPageLevel()
     {
         var xml = "<one:Notebooks xmlns:one=\"http://schemas.microsoft.com/office/onenote/2013/onenote\">" +
                   "<one:Notebook ID=\"{N}\" name=\"NB\"><one:Section ID=\"{S}\" name=\"Atracciones^J paseos\">" +
@@ -468,7 +468,7 @@ public sealed class HierarchyParserTests
                   "</one:Section></one:Notebook></one:Notebooks>";
         var tree = HierarchyParser.ParseHierarchyTree(xml, 3);
         var sec = tree.Single().Children!.Single();
-        Assert.Equal("Atracciones paseos", sec.Name);
+        Assert.Equal("Atracciones^J paseos", sec.Name);   // literal ^J preserved
         Assert.Null(sec.Children!.Single(p => p.Name == "Top").Level);   // top-level page: no level key
         Assert.Equal(2, sec.Children!.Single(p => p.Name == "Sub").Level);
     }
