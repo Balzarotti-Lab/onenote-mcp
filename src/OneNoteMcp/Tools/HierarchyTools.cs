@@ -61,24 +61,35 @@ public static class HierarchyTools
     [McpServerTool(Name = "onenote_list_hierarchy")]
     [Description(
         "Returns a depth-limited tree of the hierarchy as compact JSON (names + ids only), much smaller than " +
-        "onenote_get_hierarchy's raw XML. depth 1 = notebooks, 2 = + sections, 3 = + pages. Use to map structure " +
-        "cheaply before drilling in. version is optional (auto-detected).")]
+        "onenote_get_hierarchy's raw XML. Each nesting level counts as ONE level, INCLUDING section groups, and depth " +
+        "is the number of levels returned below the start point; nodes deeper than depth are never returned. From the " +
+        "root (no startNodeId): depth 1 = notebooks, 2 = + their sections/section groups, 3 = + the next level (pages " +
+        "under a section, or a section nested inside a section group). With startNodeId set, depth counts levels below " +
+        "THAT node (e.g. a section at depth 1 returns its pages). Use to map structure cheaply before drilling in. " +
+        "version is optional (auto-detected).")]
     public static string ListHierarchy(
         [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
-        [Description("Tree depth: 1 = notebooks, 2 = + sections/section groups, 3 = + pages. Default 2. Clamped to 1..3.")] int depth = 2,
+        [Description("Levels below the start point to return; every nesting level (notebook, section group, section, page) counts as one. From the root: 1 = notebooks, 2 = + sections/section groups, 3 = + the next level. Default 2. Clamped to 1..3.")] int depth = 2,
         [Description("OneNote object ID to start from; empty string for the whole hierarchy root.")] string? startNodeId = null) =>
         ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
         {
             var clamped = depth < 1 ? 1 : (depth > 3 ? 3 : depth);
-            // Fetch only as deep as requested: notebooks / sections / pages scope.
-            var scope = clamped switch
-            {
-                1 => OneNoteScope.HsNotebooks,
-                2 => OneNoteScope.HsSections,
-                _ => OneNoteScope.HsPages,
-            };
+            var hasStart = !string.IsNullOrEmpty(startNodeId);
+            // From a start node, fetch the full subtree (pages scope) so depth counted
+            // from that node can reach pages even when the node is a section; the parser
+            // then trims to depth. From the whole-hierarchy root, fetch only as deep as
+            // requested to stay cheap.
+            var scope = hasStart
+                ? OneNoteScope.HsPages
+                : clamped switch
+                {
+                    1 => OneNoteScope.HsNotebooks,
+                    2 => OneNoteScope.HsSections,
+                    _ => OneNoteScope.HsPages,
+                };
             var xml = s.GetHierarchy(startNodeId ?? "", scope, OneNoteXmlSchema.Xs2013);
-            return JsonSerializer.Serialize(HierarchyParser.ParseHierarchyTree(xml, clamped), NavJson);
+            return JsonSerializer.Serialize(
+                HierarchyParser.ParseHierarchyTree(xml, clamped, startNodeId), NavJson);
         });
 
     [McpServerTool(Name = "onenote_get_hierarchy")]

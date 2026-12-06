@@ -259,6 +259,111 @@ public sealed class HierarchyParserTests
         Assert.Contains(sec1.Children!, p => p.Type == "Page" && p.Name == "Page A");
     }
 
+    // --- D7: depth honoured with nested section groups + startNodeId ------------------
+
+    // Notebook {N1}
+    //   Section DirectSec {DS}          (level 1 from the notebook)
+    //     Page DirectPage {DP}          (level 2)
+    //   SectionGroup Grp1 {G1}          (level 1)
+    //     Section GrpSec {GS}           (level 2)
+    //       Page GrpPage {GP}           (level 3)
+    //     SectionGroup Grp2 {G2}        (level 2)
+    //       Section DeepSec {DEEP}      (level 3)
+    //         Page DeepPage {DPG}       (level 4)
+    private const string DeepGroupsXml =
+        "<?xml version=\"1.0\"?>" +
+        "<one:Notebooks xmlns:one=\"" + Ns + "\">" +
+        "<one:Notebook name=\"NB\" ID=\"{N1}\">" +
+        "<one:Section name=\"DirectSec\" ID=\"{DS}\">" +
+        "<one:Page name=\"DirectPage\" ID=\"{DP}\" />" +
+        "</one:Section>" +
+        "<one:SectionGroup name=\"Grp1\" ID=\"{G1}\">" +
+        "<one:Section name=\"GrpSec\" ID=\"{GS}\">" +
+        "<one:Page name=\"GrpPage\" ID=\"{GP}\" />" +
+        "</one:Section>" +
+        "<one:SectionGroup name=\"Grp2\" ID=\"{G2}\">" +
+        "<one:Section name=\"DeepSec\" ID=\"{DEEP}\">" +
+        "<one:Page name=\"DeepPage\" ID=\"{DPG}\" />" +
+        "</one:Section>" +
+        "</one:SectionGroup>" +
+        "</one:SectionGroup>" +
+        "</one:Notebook>" +
+        "</one:Notebooks>";
+
+    [Fact]
+    public void ParseHierarchyTree_StartNode_DepthCountsSectionGroupsAsLevels()
+    {
+        // From the notebook, depth 2: level 1 = DirectSec + Grp1, level 2 = DirectPage +
+        // GrpSec + Grp2. Everything at level 3 (GrpPage, DeepSec) must be excluded.
+        var tree = HierarchyParser.ParseHierarchyTree(DeepGroupsXml, depth: 2, startNodeId: "{N1}");
+
+        var directSec = tree.Single(n => n.Name == "DirectSec");
+        Assert.NotNull(directSec.Children);
+        Assert.Contains(directSec.Children!, p => p.Type == "Page" && p.Name == "DirectPage");
+
+        var grp1 = tree.Single(n => n.Name == "Grp1");
+        Assert.NotNull(grp1.Children);
+        var grpSec = grp1.Children!.Single(c => c.Name == "GrpSec");
+        var grp2 = grp1.Children!.Single(c => c.Name == "Grp2");
+
+        // A section-group counts as a level, so GrpSec's page (level 3) and Grp2's section
+        // (level 3) are beyond depth 2 and must NOT be returned.
+        Assert.Null(grpSec.Children);
+        Assert.Null(grp2.Children);
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_StartNode_AtSectionGroup_ReturnsChildrenAsLevel1()
+    {
+        // Anchored on Grp1, depth 1 returns only its direct kind-children (GrpSec, Grp2),
+        // with nothing deeper.
+        var tree = HierarchyParser.ParseHierarchyTree(DeepGroupsXml, depth: 1, startNodeId: "{G1}");
+
+        Assert.Equal(2, tree.Count);
+        Assert.Contains(tree, n => n.Type == "Section" && n.Name == "GrpSec");
+        Assert.Contains(tree, n => n.Type == "SectionGroup" && n.Name == "Grp2");
+        Assert.All(tree, n => Assert.Null(n.Children));
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_StartNode_AtSection_Depth1_ReturnsPages()
+    {
+        // A section at depth 1 returns its pages (one level below the start node).
+        var tree = HierarchyParser.ParseHierarchyTree(DeepGroupsXml, depth: 1, startNodeId: "{GS}");
+
+        var page = Assert.Single(tree);
+        Assert.Equal("Page", page.Type);
+        Assert.Equal("GrpPage", page.Name);
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_StartNode_NotFound_ReturnsEmpty()
+    {
+        var tree = HierarchyParser.ParseHierarchyTree(DeepGroupsXml, depth: 3, startNodeId: "{MISSING}");
+        Assert.Empty(tree);
+    }
+
+    [Fact]
+    public void ParseHierarchyTree_Root_Depth3_SectionGroupsCountAsLevels()
+    {
+        // No startNodeId: level 1 = Notebook, level 2 = DirectSec + Grp1, level 3 =
+        // DirectPage + GrpSec + Grp2. Pages/sections one level deeper (GrpPage, DeepSec)
+        // are excluded because the section group consumed a level.
+        var tree = HierarchyParser.ParseHierarchyTree(DeepGroupsXml, depth: 3);
+
+        var nb = Assert.Single(tree);
+        var directSec = nb.Children!.Single(c => c.Name == "DirectSec");
+        Assert.Contains(directSec.Children!, p => p.Name == "DirectPage"); // level 3, included
+
+        var grp1 = nb.Children!.Single(c => c.Name == "Grp1");
+        var grpSec = grp1.Children!.Single(c => c.Name == "GrpSec");
+        var grp2 = grp1.Children!.Single(c => c.Name == "Grp2");
+
+        // GrpPage (level 4) and DeepSec (level 4) are beyond depth 3.
+        Assert.Null(grpSec.Children);
+        Assert.Null(grp2.Children);
+    }
+
     private const string RankingXml =
         "<one:Notebooks xmlns:one=\"" + Ns + "\">" +
         "<one:Notebook name=\"Research\" ID=\"{N1}\">" +

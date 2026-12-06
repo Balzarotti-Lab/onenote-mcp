@@ -34,10 +34,10 @@ public static class RenderTools
         "[{path,bytes,width,height,page,pageCount}] (no base64). pageCount is the total pages the page published to. " +
         "By default renders ONLY page 1 (most notes are one page); pass pages=\"all\" or a range to get the rest. " +
         "Slow (seconds per page) because it publishes — do not loop it. Size is bounded by maxWidth/maxHeight (aspect " +
-        "preserved) or dpi; a rendered page is ~90 KB as PNG, so pass format=jpeg (+quality) or maxWidth to cut tokens. " +
-        "cropToInk=true trims uniform blank margins only (never removes content); on ruled/lined paper the rules, red " +
-        "margin line and footer count as content, so the saving is small — use maxWidth/jpeg for real size reduction. " +
-        "version is optional (auto-detected).")]
+        "preserved) or dpi. To view a page cheaply pass format=jpeg with maxWidth 500-800: measured ~40 KB vs ~146 KB " +
+        "for a default PNG — maxWidth+jpeg is the real size lever. cropToInk=true trims uniform blank margins only (never " +
+        "removes content); on ruled/lined paper the rules, red margin line and footer count as content, so its saving is " +
+        "small. version is optional (auto-detected).")]
     public static string RenderPage(
         [Description("OneNote object ID of the page to render.")] string pageId,
         [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major, or a CLSID. Optional; auto-detected when omitted.")] string? version = null,

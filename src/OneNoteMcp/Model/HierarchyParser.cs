@@ -120,16 +120,37 @@ public static class HierarchyParser
     }
 
     /// <summary>
-    /// Builds a depth-limited tree of the hierarchy (names and ids only), starting from
-    /// the immediate kind-children of the document root. <paramref name="depth"/> counts
-    /// levels of nodes (1 = just the top level, 2 = + their children, …); values below 1
-    /// are treated as 1. Only Notebook/SectionGroup/Section/Page elements are included.
+    /// Builds a depth-limited tree of the hierarchy (names and ids only).
+    /// <paramref name="depth"/> counts levels of nodes returned BELOW the start point
+    /// (1 = just the first level, 2 = + their children, …); values below 1 are treated
+    /// as 1. Every nesting level counts as one level, INCLUDING section groups, so a
+    /// section nested inside a section group is one level deeper than a section directly
+    /// under a notebook. Only Notebook/SectionGroup/Section/Page elements are included.
+    ///
+    /// When <paramref name="startNodeId"/> is null/empty the start point is the document
+    /// root, whose direct kind-children (the notebooks) are level 1. When it is set, the
+    /// start point is the element carrying that ID wherever it sits in the returned
+    /// wrapper, and its direct kind-children are level 1 — so depth is honoured relative
+    /// to the start node regardless of how many section-group levels the wrapper nests
+    /// above it. Returns an empty list when a requested start node is not found.
     /// </summary>
-    public static IReadOnlyList<HierarchyNode> ParseHierarchyTree(string hierarchyXml, int depth)
+    public static IReadOnlyList<HierarchyNode> ParseHierarchyTree(
+        string hierarchyXml, int depth, string? startNodeId = null)
     {
         var root = XDocument.Parse(hierarchyXml).Root;
         if (root is null) return Array.Empty<HierarchyNode>();
-        return BuildNodes(root, depth < 1 ? 1 : depth);
+
+        var normalizedDepth = depth < 1 ? 1 : depth;
+
+        if (string.IsNullOrEmpty(startNodeId))
+            return BuildNodes(root, normalizedDepth);
+
+        var anchor = root.DescendantsAndSelf()
+            .FirstOrDefault(e =>
+                Array.IndexOf(HierarchyKinds, e.Name.LocalName) >= 0 &&
+                string.Equals(Attr(e, "ID"), startNodeId, StringComparison.OrdinalIgnoreCase));
+
+        return anchor is null ? Array.Empty<HierarchyNode>() : BuildNodes(anchor, normalizedDepth);
     }
 
     /// <summary>

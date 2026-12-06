@@ -23,7 +23,7 @@ public static class ServerInstructions
         "Map structure cheaply with onenote_list_notebooks, then onenote_list_hierarchy (depth 1-3, names + ids) " +
         "or onenote_list_pages (one section). To find a page use onenote_find_pages: it searches ALL open " +
         "notebooks and can return unrelated hits, so pass notebookId/sectionId to scope it or limit to cap hits. " +
-        "Exact-title matches rank first, and each hit carries its notebook and section name. For date windows use " +
+        "Exact-title matches rank first. For date windows use " +
         "onenote_find_pages_by_date.\n\n" +
 
         "Reading a page: use onenote_get_page_structured, NOT onenote_get_page. It returns compact JSON about " +
@@ -32,16 +32,16 @@ public static class ServerInstructions
         "including any {..}{..} suffix. Fetch pixels only when you must look at an image, with " +
         "onenote_get_binary_page_content (the img: handle carries the pageId, so pageId is optional there); downscale " +
         "with maxDimension to save tokens. OCR (includeOcr=true, off by default) is fine for text screenshots but WEAK " +
-        "on charts/plots and garbled on complex screenshots — for those, fetch and view the image instead.\n\n" +
+        "on charts/plots — for those, fetch and view the image instead.\n\n" +
 
         "Check `unsupported`, `hint`, and `warnings` in every result. If the page has {\"kind\":\"ink\"} items, the " +
         "content is handwriting and its text is NOT in the output (the `hint` field says so): render the page with " +
-        "onenote_render_page and look at the image. Never report an ink page as empty. On big pages use maxItems and " +
+        "onenote_render_page and look at the image. To view a page cheaply, render with format=jpeg and maxWidth 500-800 " +
+        "(~40 KB vs ~146 KB for a default PNG). Never report an ink page as empty. On big pages use maxItems and " +
         "check `truncated`. Use detail=\"full\" only when you need authors, timestamps, or object ids.\n\n" +
 
         "Writing/structure: read raw XML with onenote_get_page, edit it, and write it back with " +
-        "onenote_update_page. The COM XML does not expose table cell spans or floating-object layout, and ink is " +
-        "never converted to text.\n\n" +
+        "onenote_update_page. The COM XML does not expose table cell spans or floating-object layout.\n\n" +
 
         "Costs and cautions: publish/export operations (onenote_render_page, onenote_export_pdf) are slow " +
         "(seconds per page) and OneNote can wedge when they are hammered — do not loop them. Destructive tools " +
