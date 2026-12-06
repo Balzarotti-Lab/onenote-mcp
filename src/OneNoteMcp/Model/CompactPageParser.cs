@@ -41,6 +41,14 @@ public sealed class CompactPage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Hint { get; init; }
 
+    /// <summary>
+    /// True only when the page genuinely has no content at all (no text, images, ink or other
+    /// objects). Absent otherwise, so non-empty pages serialize exactly as before. (D15)
+    /// </summary>
+    [JsonPropertyName("empty")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Empty { get; init; }
+
     [JsonPropertyName("truncated")] public bool Truncated { get; init; }
 
     [JsonPropertyName("truncatedReason")]
@@ -274,8 +282,11 @@ public static class CompactPageParser
     /// <param name="maxItems">Upper bound on total items; the result is marked truncated when hit.</param>
     /// <param name="detail">"compact" (default) or "full" (adds objectId/author/timestamp to items).</param>
     /// <param name="keepEmpty">When true, empty paragraphs and empty rows are retained (layout-faithful).</param>
+    /// <param name="collapseInk">When true, outlines that hold ONLY ink are dropped and replaced by one aggregated
+    /// ink item (count only). Opt-in; default false keeps the original per-outline output. (D11)</param>
     public static CompactPage ParsePage(
-        string pageXml, bool includeOcr, int maxItems, string detail = "compact", bool keepEmpty = false)
+        string pageXml, bool includeOcr, int maxItems, string detail = "compact", bool keepEmpty = false,
+        bool collapseInk = false)
     {
         var root = XDocument.Parse(pageXml).Root
             ?? throw new ArgumentException("Page XML has no root element.", nameof(pageXml));
@@ -301,14 +312,23 @@ public static class CompactPageParser
         // silently dropped (e.g. a handwriting-only page with hundreds of InkDrawings).
         var floating = CollectFloating(root, ctx);
 
+        if (collapseInk) CollapseInkOutlines(outlines, floating);
+
         // When the page has ink, its handwriting text is NOT in this JSON; surface an
         // explicit next-step so an agent doesn't need to have read the tool description
         // (which may not reach it) to know to render the page. (D9)
         var hasInk = ctx.Unsupported.TryGetValue("ink", out var inkCount) && inkCount > 0;
         var hint = hasInk
             ? "This page contains ink/handwriting whose text is NOT in this result. " +
-              "Call onenote_render_page on this pageId and view the image to read it."
+              "Call onenote_render_page on this pageId and view the image to read it. " +
+              "A long handwritten page can publish to several pages and render_page returns only page 1 by default: " +
+              "check pageCount in its result and pass pages=\"all\" to read the rest."
             : null;
+
+        var isEmpty = !ctx.Budget.Truncated
+            && floating.Count == 0
+            && ctx.Unsupported.Count == 0
+            && outlines.All(o => o.Items.Count == 0);
 
         return new CompactPage
         {
@@ -319,9 +339,39 @@ public static class CompactPageParser
             Items = floating.Count > 0 ? floating : null,
             Unsupported = ctx.Unsupported.Count > 0 ? new Dictionary<string, int>(ctx.Unsupported) : null,
             Hint = hint,
+            Empty = isEmpty ? true : null,
             Truncated = ctx.Budget.Truncated,
             TruncatedReason = ctx.Budget.Truncated ? $"maxItems={maxItems} reached" : null,
         };
+    }
+
+    /// <summary>
+    /// D11: replaces outlines whose every item is an ink marker with a single aggregated ink item
+    /// (count only; the per-outline positions carry no readable text). Mixed outlines are kept.
+    /// If a page-level ink item already exists the counts are merged and its bbox is dropped, since
+    /// it would no longer describe the merged set.
+    /// </summary>
+    private static void CollapseInkOutlines(List<CompactOutline> outlines, List<object> floating)
+    {
+        static bool InkOnly(CompactOutline o) =>
+            o.Items.Count > 0 && o.Items.All(i => i is UnsupportedItem { Kind: "ink" });
+
+        var collapsed = outlines.Where(InkOnly).ToList();
+        if (collapsed.Count == 0) return;
+
+        var total = collapsed.Sum(o => o.Items.Cast<UnsupportedItem>().Sum(i => i.Count ?? 1));
+        outlines.RemoveAll(o => InkOnly(o));
+
+        var existingIdx = floating.FindIndex(f => f is UnsupportedItem { Kind: "ink" });
+        if (existingIdx >= 0)
+        {
+            var existing = (UnsupportedItem)floating[existingIdx];
+            floating[existingIdx] = new UnsupportedItem { Kind = "ink", Count = (existing.Count ?? 0) + total };
+        }
+        else
+        {
+            floating.Add(new UnsupportedItem { Kind = "ink", Count = total });
+        }
     }
 
     // ── Page-level floating content ─────────────────────────────────────────────

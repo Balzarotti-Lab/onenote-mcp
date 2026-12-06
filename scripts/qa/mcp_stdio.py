@@ -27,6 +27,7 @@ class McpClient:
         threading.Thread(target=self._pump_err, daemon=True).start()
         self.server_info: dict = {}
         self.instructions: str | None = None
+        self.last_images: list = []
 
     def _pump_out(self):
         for line in self.proc.stdout:
@@ -86,6 +87,7 @@ class McpClient:
         t0 = time.time()
         res = self.request("tools/call", {"name": name, "arguments": args or {}}, timeout)
         text = "".join(c.get("text", "") for c in res.get("content", []) if c.get("type") == "text")
+        self.last_images = [c for c in res.get("content", []) if c.get("type") == "image"]
         return text, bool(res.get("isError")), time.time() - t0
 
     def call_json(self, name: str, args: dict | None = None, timeout: float = 300):

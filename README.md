@@ -315,14 +315,14 @@ failures are **returned** in the tool result as human-readable text (see
 | Tool | Parameters | Returns |
 | --- | --- | --- |
 | `onenote_get_page` | `pageId`, `detail` (`basic`\|`selection`\|`binaryData`\|`fileType`\|`all`) | Raw OneNote page XML (large). Use for XML edits; for reading prefer the structured tool. |
-| `onenote_get_page_structured` | `pageId`, `detail?`, `includeOcr?`, `keepEmpty?`, `maxItems?` | Compact JSON (~10× smaller): text, headings, lists, tables, image handles. The reader for agents. |
+| `onenote_get_page_structured` | `pageId`, `detail?`, `includeOcr?`, `keepEmpty?`, `maxItems?`, `collapseInk?` | Compact JSON (~10× smaller): text, headings, lists, tables, image handles. Flags a content-less page with `"empty":true`; `collapseInk=true` folds ink-only outlines into one aggregate item. The reader for agents. |
 | `onenote_get_page_info` | `pageId` | Summary metadata: `id`, `title`, timestamps, author, level. |
 
 ### Page render
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `onenote_render_page` | `pageId`, `dpi?`, `maxWidth?`, `maxHeight?`, `format?`, `quality?`, `pages?`, `cropToInk?`, `outputDir?` | Publishes the page to PDF, rasterizes to bounded PNG/JPEG, writes one file per page, returns `[{path,bytes,width,height,page}]`. The **only** way to read ink. Slow — do not loop. |
+| `onenote_render_page` | `pageId`, `dpi?`, `maxWidth?`, `maxHeight?`, `format?`, `quality?`, `pages?`, `cropToInk?`, `outputDir?`, `includeImage?` | Publishes the page to PDF, rasterizes to bounded PNG/JPEG, writes one file per page, returns `[{path,bytes,width,height,page,pageCount}]`; `includeImage=true` also returns the image(s) inline (max 4 / 3 MB) for clients that cannot open the path. The **only** way to read ink. Slow — do not loop. |
 
 ### Extraction
 

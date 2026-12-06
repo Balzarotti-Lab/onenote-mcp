@@ -6,6 +6,7 @@ using System.Linq;
 using System.Runtime.Versioning;
 using System.Text.Json;
 using System.Threading;
+using ModelContextProtocol.Protocol;
 using ModelContextProtocol.Server;
 using OneNoteMcp.Interop;
 using OneNoteMcp.Model;
@@ -37,8 +38,10 @@ public static class RenderTools
         "preserved) or dpi. To view a page cheaply pass format=jpeg with maxWidth 500-800: measured ~40 KB vs ~146 KB " +
         "for a default PNG — maxWidth+jpeg is the real size lever. cropToInk=true trims uniform blank margins only (never " +
         "removes content); on ruled/lined paper the rules, red margin line and footer count as content, so its saving is " +
-        "small. version is optional (auto-detected).")]
-    public static string RenderPage(
+        "small. includeImage=true ALSO returns the rendered page(s) inline as image content (at most " +
+        "4 images / 3 MB in total), for clients that cannot open the file path — e.g. a cloud-linked session whose " +
+        "path is on another machine; the JSON text is unchanged. version is optional (auto-detected).")]
+    public static CallToolResult RenderPage(
         [Description("OneNote object ID of the page to render.")] string pageId,
         [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major, or a CLSID. Optional; auto-detected when omitted.")] string? version = null,
         [Description("Render DPI when maxWidth/maxHeight are not given. Default 96 (small/cheap). Ignored when a pixel bound is set.")] int dpi = 96,
@@ -48,8 +51,11 @@ public static class RenderTools
         [Description("JPEG quality 1-100 (ignored for png). Default 80.")] int quality = 80,
         [Description("Pages to render, 1-based: \"1\" (default), \"1-3\", \"1,3\", or \"all\" for every page. Check pageCount in the result to see if there are more.")] string? pages = "1",
         [Description("When true, trim the blank page margins only (never removes content). On ruled/lined paper the saving is small; prefer maxWidth/jpeg to reduce size.")] bool cropToInk = false,
-        [Description("Optional directory to write images to; created if missing. Defaults to a temp directory.")] string? outputDir = null) =>
-        ToolVersion.GuardedAuto(version, Capability.Publish, session =>
+        [Description("Optional directory to write images to; created if missing. Defaults to a temp directory.")] string? outputDir = null,
+        [Description("When true, also return the rendered page image(s) inline as image content (max 4 images / 3 MB total; files are still written). Use when the file path is not reachable from the caller. Default false.")] bool includeImage = false)
+    {
+        var inline = new List<(byte[] Bytes, string Mime)>();
+        var text = ToolVersion.GuardedAuto(version, Capability.Publish, session =>
         {
             var pdfBytes = PublishToPdf(session, pageId);
 
@@ -87,10 +93,25 @@ public static class RenderTools
                 var fileName = BinaryExtractor.BuildFileName("page", r.Page, ext);
                 var path = BinaryExtractor.WriteBinary(dir, fileName, bytes);
                 results.Add(new { path, bytes = bytes.Length, width, height, page = r.Page, pageCount = totalPages });
+                if (includeImage) inline.Add((bytes, r.Format == "jpeg" ? "image/jpeg" : "image/png"));
             }
 
             return JsonSerializer.Serialize(results);
         });
+
+        var content = new List<ContentBlock> { new TextContentBlock { Text = text } };
+        long total = 0;
+        foreach (var (bytes, mime) in inline.Take(MaxInlineImages))
+        {
+            total += bytes.Length;
+            if (total > MaxInlineBytes) break;
+            content.Add(ImageContentBlock.FromBytes(bytes, mime));
+        }
+        return new CallToolResult { Content = content };
+    }
+
+    private const int MaxInlineImages = 4;
+    private const long MaxInlineBytes = 3L * 1024 * 1024;
 
     /// <summary>Margin (pixels) kept around the content when cropToInk trims the blank page margins.</summary>
     private const int InkCropPaddingPx = 16;

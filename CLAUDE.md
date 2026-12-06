@@ -161,6 +161,14 @@ fetched, then cut by depth.
   limitation); D2 closed by design; D6 description-only; **D7 fixed in `748c970`
   (unit-tested) — live re-test pending.**
 
+**Round-5 additions (D11/D12/D13/D15, all additive, defaults unchanged; unit-tested, live re-test pending):**
+`get_page_structured(collapseInk=false)` folds ink-only outlines into one aggregate ink item (D11);
+page with no content gets `"empty":true` (D15); ink hint now says to check `pageCount` and use `pages="all"` (D13);
+`render_page(includeImage=false)` additionally returns inline image content, max 4 images / 3 MB (D12; the tool now returns
+`CallToolResult`, text block identical to before). Local QA loop: `scripts/Install-Build.ps1`, `scripts/qa/live_qa.py`
+(see `docs/local-dev-setup.md`). The cloud session can cross-build win-x64 (`EnableWindowsTargeting=true`); a local
+Claude Code session on the PC installs the zip and runs the QA.
+
 ## 8. Backlog / open items (ask before starting any)
 
 1. Live re-test of D7 (prompt the owner; see §9).

@@ -713,4 +713,48 @@ public sealed class CompactPageParserTests
         Assert.DoesNotContain("OCRToken", json);
         Assert.True(ratio <= 0.15, $"compact JSON was {ratio:P2} of raw XML ({compactBytes}/{rawBytes}); expected <= 15%.");
     }
+
+    // ── D11 / D13 / D15 additions ───────────────────────────────────────────────
+
+    [Fact]
+    public void EmptyPage_IsFlaggedEmpty_AndNonEmptyPageIsNot()
+    {
+        var empty = CompactPageParser.ParsePage(Page(""), includeOcr: false, maxItems: 2000);
+        Assert.True(SerializeAndParse(empty).GetProperty("empty").GetBoolean());
+
+        var text = CompactPageParser.ParsePage(
+            Page("<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[hello]]></one:T></one:OE>"), false, 2000);
+        Assert.False(SerializeAndParse(text).TryGetProperty("empty", out _));
+    }
+
+    [Fact]
+    public void InkPage_IsNeverFlaggedEmpty_AndHintMentionsPagesAll()
+    {
+        var page = CompactPageParser.ParsePage(
+            Page("<one:OE><one:InkDrawing/></one:OE>"), false, 2000);
+        Assert.Null(page.Empty);
+        Assert.Contains("pages=\"all\"", page.Hint!);
+    }
+
+    [Fact]
+    public void CollapseInk_ReplacesInkOnlyOutlinesWithOneAggregate_KeepsMixedOutlines()
+    {
+        var xml = BarePage(
+            "<one:Outline><one:OEChildren><one:OE><one:InkDrawing/></one:OE></one:OEChildren></one:Outline>" +
+            "<one:Outline><one:OEChildren><one:OE><one:InkDrawing/></one:OE></one:OEChildren></one:Outline>" +
+            "<one:Outline><one:OEChildren><one:OE quickStyleIndex=\"0\"><one:T><![CDATA[keep me]]></one:T></one:OE>" +
+            "<one:OE><one:InkDrawing/></one:OE></one:OEChildren></one:Outline>");
+
+        var plain = CompactPageParser.ParsePage(xml, false, 2000);
+        Assert.Equal(3, plain.Outlines.Count);
+
+        var collapsed = CompactPageParser.ParsePage(xml, false, 2000, collapseInk: true);
+        Assert.Single(collapsed.Outlines);                       // only the mixed outline remains
+        var agg = Assert.IsType<UnsupportedItem>(Assert.Single(collapsed.Items!));
+        Assert.Equal("ink", agg.Kind);
+        Assert.Equal(2, agg.Count);                              // the two ink-only outlines
+        Assert.Equal(3, collapsed.Unsupported!["ink"]);          // summary still counts all ink
+        Assert.NotNull(collapsed.Hint);
+        Assert.Null(collapsed.Empty);
+    }
 }

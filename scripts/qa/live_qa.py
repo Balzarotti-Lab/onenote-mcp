@@ -143,15 +143,23 @@ def s_ink(c, cfg, args):
     text, err, secs = c.call("onenote_get_page_structured", {"pageId": hit["id"]})
     rec("ink", "structured returns hint to render", "PASS" if (not err and '"hint"' in text) else "FAIL", f"{len(text)} bytes in {secs:.1f}s")
     rec("ink", "D11 structured size on ink page (lower is better)", "INFO", f"{len(text)} bytes")
+    col, e3, _ = c.call("onenote_get_page_structured", {"pageId": hit["id"], "collapseInk": True})
+    rec("ink", "D11 collapseInk shrinks output and keeps hint", "PASS" if (not e3 and len(col) < len(text) and '"hint"' in col) else "FAIL",
+        f"{len(text)} -> {len(col)} bytes")
     rs, err, secs = c.call_json("onenote_render_page", {"pageId": hit["id"], "format": "jpeg", "maxWidth": 800, "cropToInk": True}, timeout=300)
     if err or not isinstance(rs, list) or not rs:
         rec("ink", "render page 1", "FAIL", str(rs)[:200]); return
     p = rs[0]
     exists = os.path.isfile(p["path"]) and os.path.getsize(p["path"]) == p["bytes"]
     rec("ink", "render file exists with reported size", "PASS" if exists else "FAIL", f"{p['path']} {p['bytes']}B {p['width']}x{p['height']} in {secs:.1f}s")
+    inl, e4, _ = c.call("onenote_render_page", {"pageId": hit["id"], "format": "jpeg", "maxWidth": 500, "includeImage": True}, timeout=300)
+    rec("ink", "D12 includeImage returns inline image content", "PASS" if (not e4 and len(c.last_images) >= 1) else "FAIL",
+        f"{len(c.last_images)} image block(s)")
     pc = p.get("pageCount", 1)
     rec("ink", "D13 pageCount (hint should mention extra pages if >1)", "WARN" if pc > 1 else "INFO",
-        f"pageCount={pc}; hint mentions pages: {'page' in text.split('hint')[-1].lower() if 'hint' in text else False}")
+        f"pageCount={pc}")
+    hint_ok = 'pages=' in (json.loads(text).get('hint', '') if text.lstrip().startswith('{') else '')
+    rec("ink", "D13 hint tells the agent to check pageCount / pages=\"all\"", "PASS" if hint_ok else "FAIL")
     if pc > 1:
         rs2, err, _ = c.call_json("onenote_render_page", {"pageId": hit["id"], "format": "jpeg", "maxWidth": 800, "pages": "all"}, timeout=600)
         rec("ink", "pages=all renders every page", "PASS" if (isinstance(rs2, list) and len(rs2) == pc) else "FAIL",

@@ -35,14 +35,16 @@ public static class PageReadTools
         "non-text content. Images appear as img: handles, not pixels — fetch pixels only when needed with " +
         "onenote_get_binary_page_content. `unsupported` items are content the reader cannot convert to text; if one has " +
         "{\"kind\":\"ink\"} the page is handwriting and its text is NOT here (a top-level `hint` says so) — render it with " +
-        "onenote_render_page. version is optional (auto-detected).")]
+        "onenote_render_page. A page with no content at all is flagged \"empty\":true. On handwriting-heavy pages pass " +
+        "collapseInk=true to replace the many ink-only outlines with one aggregated ink item. version is optional (auto-detected).")]
     public static string GetPageStructured(
         [Description("OneNote object ID of the page.")] string pageId,
         [Description("Detail level: compact (default) or full (adds objectId, author, and timestamps to items).")] string detail = "compact",
         [Description("When true, joined OCR text is attached to images. Good for text screenshots, but WEAK on charts/plots (often only tick numbers, no axis titles) and garbled on complex screenshots — for those, fetch the image with onenote_get_binary_page_content and view it. Per-word OCR boxes are never emitted. Default false.")] bool includeOcr = false,
         [Description("When true, empty paragraphs and empty table rows are retained (layout-faithful). Default false.")] bool keepEmpty = false,
         [Description("Maximum number of items to emit; the result is marked truncated when exceeded. Default 2000.")] int maxItems = 2000,
-        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null) =>
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
+        [Description("When true, outlines that contain only ink/handwriting are dropped and replaced by ONE aggregated {\"type\":\"unsupported\",\"kind\":\"ink\",\"count\"} item (no per-outline positions). Much smaller on handwriting pages; mixed text+ink outlines are kept. Default false.")] bool collapseInk = false) =>
         ToolVersion.GuardedAuto(version, Capability.GetPageContent, s =>
         {
             // Fetch with detail="fileType" (structure + CallbackIDs) and NOT binaryData: the
@@ -50,7 +52,7 @@ public static class PageReadTools
             // which would leave image handles unresolvable. Structural XML (outlines, OEs, images
             // with CallbackID, tables) is returned regardless of these flags.
             var xml = s.GetPageContent(pageId, PageInfoMapper.MapDetail("fileType"), OneNoteXmlSchema.Xs2013);
-            var page = CompactPageParser.ParsePage(xml, includeOcr, maxItems, detail, keepEmpty);
+            var page = CompactPageParser.ParsePage(xml, includeOcr, maxItems, detail, keepEmpty, collapseInk);
             return JsonSerializer.Serialize(page, CompactPageParser.SerializerOptions);
         });
 
