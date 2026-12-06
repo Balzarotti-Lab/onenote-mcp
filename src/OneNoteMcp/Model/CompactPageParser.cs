@@ -31,6 +31,16 @@ public sealed class CompactPage
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, int>? Unsupported { get; init; }
 
+    /// <summary>
+    /// A machine-actionable next-step hint, present only when the result alone is not
+    /// enough to read the page — e.g. the page has ink/handwriting whose text is NOT in
+    /// this JSON and must be viewed via onenote_render_page. Absent when the structured
+    /// text is complete.
+    /// </summary>
+    [JsonPropertyName("hint")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Hint { get; init; }
+
     [JsonPropertyName("truncated")] public bool Truncated { get; init; }
 
     [JsonPropertyName("truncatedReason")]
@@ -291,6 +301,15 @@ public static class CompactPageParser
         // silently dropped (e.g. a handwriting-only page with hundreds of InkDrawings).
         var floating = CollectFloating(root, ctx);
 
+        // When the page has ink, its handwriting text is NOT in this JSON; surface an
+        // explicit next-step so an agent doesn't need to have read the tool description
+        // (which may not reach it) to know to render the page. (D9)
+        var hasInk = ctx.Unsupported.TryGetValue("ink", out var inkCount) && inkCount > 0;
+        var hint = hasInk
+            ? "This page contains ink/handwriting whose text is NOT in this result. " +
+              "Call onenote_render_page on this pageId and view the image to read it."
+            : null;
+
         return new CompactPage
         {
             Id = ctx.PageId,
@@ -299,6 +318,7 @@ public static class CompactPageParser
             Outlines = outlines,
             Items = floating.Count > 0 ? floating : null,
             Unsupported = ctx.Unsupported.Count > 0 ? new Dictionary<string, int>(ctx.Unsupported) : null,
+            Hint = hint,
             Truncated = ctx.Budget.Truncated,
             TruncatedReason = ctx.Budget.Truncated ? $"maxItems={maxItems} reached" : null,
         };
@@ -560,19 +580,38 @@ public static class CompactPageParser
     }
 
     /// <summary>
-    /// Collapses a cell to the smallest faithful form: a single plain paragraph (or an
-    /// empty cell) becomes a bare string; any richer cell (multiple items, or non-text
-    /// content, or detail="full" provenance) keeps the <see cref="CompactCell"/> object
-    /// with its items. Returns <c>object</c> so the table row serializes as a mixed array.
+    /// Collapses a cell to the smallest faithful form. An empty cell is "". A cell whose
+    /// items are ALL plain paragraphs (headings count too) becomes a single bare string
+    /// with the paragraphs joined by "\n" — so a multi-paragraph text cell is still a
+    /// string, not an object (D5: header/body cells are then consistently typed). Only a
+    /// cell that holds non-text content (an image, nested table, attachment, ink, …) — or
+    /// any cell under detail="full", where per-item provenance must be preserved — keeps
+    /// the <see cref="CompactCell"/> object with its items. Returns <c>object</c> so the
+    /// table row serializes as a mixed array.
     /// </summary>
     private static object FlattenCell(List<ICompactItem> items, Ctx ctx)
     {
         if (items.Count == 0)
             return "";
-        if (items.Count == 1 && !ctx.Full && items[0] is ParagraphItem p)
-            return p.Text;
+
+        // Full-detail mode keeps the object form so objectId/author/timestamps survive.
+        // A cell made only of text-bearing paragraphs/headings collapses to one string.
+        if (!ctx.Full && items.All(IsPlainText))
+            return string.Join("\n", items.Select(PlainText));
+
         return new CompactCell { Items = items.Cast<object>().ToList() };
     }
+
+    /// <summary>True for items whose whole content is plain text (paragraph or heading).</summary>
+    private static bool IsPlainText(ICompactItem item) => item is ParagraphItem or HeadingItem;
+
+    /// <summary>The plain text of a paragraph/heading item (empty for anything else).</summary>
+    private static string PlainText(ICompactItem item) => item switch
+    {
+        ParagraphItem p => p.Text,
+        HeadingItem h => h.Text,
+        _ => "",
+    };
 
     private static AttachmentItem BuildAttachment(XElement file)
     {

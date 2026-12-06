@@ -142,7 +142,8 @@ public static class HierarchyParser
     public static IReadOnlyList<PageHit> ParsePageHits(
         string hierarchyXml, string query,
         string? notebookId = null, string? sectionId = null,
-        DateTimeOffset? start = null, DateTimeOffset? end = null, bool useCreated = false)
+        DateTimeOffset? start = null, DateTimeOffset? end = null, bool useCreated = false,
+        int limit = 0)
     {
         var root = XDocument.Parse(hierarchyXml).Root;
         if (root is null) return Array.Empty<PageHit>();
@@ -150,7 +151,7 @@ public static class HierarchyParser
         var dateAttr = useCreated ? "dateTime" : "lastModifiedTime";
         var q = (query ?? "").Trim();
 
-        return DescendantsByLocalName(root, "Page")
+        var ranked = DescendantsByLocalName(root, "Page")
             .Select(p =>
             {
                 var section = p.Ancestors().FirstOrDefault(a => a.Name.LocalName == "Section");
@@ -176,8 +177,9 @@ public static class HierarchyParser
             .Select(x => new { x.Hit, Rank = RankTitle(x.Hit.Title, q) })
             .OrderBy(x => x.Rank)
             .ThenBy(x => x.Hit.Title, StringComparer.OrdinalIgnoreCase)
-            .Select(x => x.Hit)
-            .ToList();
+            .Select(x => x.Hit);
+
+        return limit > 0 ? ranked.Take(limit).ToList() : ranked.ToList();
     }
 
     private static readonly string[] HierarchyKinds =

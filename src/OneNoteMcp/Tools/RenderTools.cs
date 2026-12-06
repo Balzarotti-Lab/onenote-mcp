@@ -28,12 +28,15 @@ public static class RenderTools
 
     [McpServerTool(Name = "onenote_render_page")]
     [Description(
-        "Renders a page to image file(s) in ONE call: publishes it to PDF, rasterizes to bounded PNG/JPEG, " +
-        "writes one file per page to a temp dir, and returns JSON [{path,bytes,width,height,page}] (no base64). " +
-        "This is the ONLY way to read an ink/handwriting page (onenote_get_page_structured can only flag ink as " +
-        "unsupported). Slow (seconds per page) because it publishes — do not loop it. Set cropToInk=true to trim the " +
-        "blank page margins around ALL content (title, text, images, ink) — it only removes uniform background, never " +
-        "content. Size is bounded by maxWidth/maxHeight (aspect preserved) or dpi (default small). " +
+        "ROUTING: use AFTER onenote_get_page_structured when a page has {\"kind\":\"ink\"} (its handwriting text is not in the " +
+        "structured JSON) or you must see exact layout. Renders a page to image file(s) in ONE call: publishes it to PDF, " +
+        "rasterizes to bounded PNG/JPEG, writes one file per page to a temp dir, and returns JSON " +
+        "[{path,bytes,width,height,page,pageCount}] (no base64). pageCount is the total pages the page published to. " +
+        "By default renders ONLY page 1 (most notes are one page); pass pages=\"all\" or a range to get the rest. " +
+        "Slow (seconds per page) because it publishes — do not loop it. Size is bounded by maxWidth/maxHeight (aspect " +
+        "preserved) or dpi; a rendered page is ~90 KB as PNG, so pass format=jpeg (+quality) or maxWidth to cut tokens. " +
+        "cropToInk=true trims uniform blank margins only (never removes content); on ruled/lined paper the rules, red " +
+        "margin line and footer count as content, so the saving is small — use maxWidth/jpeg for real size reduction. " +
         "version is optional (auto-detected).")]
     public static string RenderPage(
         [Description("OneNote object ID of the page to render.")] string pageId,
@@ -43,13 +46,14 @@ public static class RenderTools
         [Description("Optional max height in pixels; see maxWidth.")] int? maxHeight = null,
         [Description("Output format: png (default) or jpeg.")] string format = "png",
         [Description("JPEG quality 1-100 (ignored for png). Default 80.")] int quality = 80,
-        [Description("Pages to render, 1-based: e.g. \"1\", \"1-3\", \"1,3\". Omit to render all pages.")] string? pages = null,
-        [Description("When true, trim the blank page margins around ALL content (title, text, images, ink). Trims only uniform background, so it never removes content; a fully blank page is returned whole.")] bool cropToInk = false,
+        [Description("Pages to render, 1-based: \"1\" (default), \"1-3\", \"1,3\", or \"all\" for every page. Check pageCount in the result to see if there are more.")] string? pages = "1",
+        [Description("When true, trim the blank page margins only (never removes content). On ruled/lined paper the saving is small; prefer maxWidth/jpeg to reduce size.")] bool cropToInk = false,
         [Description("Optional directory to write images to; created if missing. Defaults to a temp directory.")] string? outputDir = null) =>
         ToolVersion.GuardedAuto(version, Capability.Publish, session =>
         {
             var pdfBytes = PublishToPdf(session, pageId);
 
+            var totalPages = PageRasterizer.CountPages(pdfBytes);
             var pageList = ParsePageSelection(pages);
             // Always rasterize the FULL page. Cropping to ink is done afterwards in pixel
             // space (ImageProcessing.TrimToContent): OneNote ink coordinates (points, from
@@ -82,7 +86,7 @@ public static class RenderTools
                 var ext = r.Format == "jpeg" ? "jpg" : "png";
                 var fileName = BinaryExtractor.BuildFileName("page", r.Page, ext);
                 var path = BinaryExtractor.WriteBinary(dir, fileName, bytes);
-                results.Add(new { path, bytes = bytes.Length, width, height, page = r.Page });
+                results.Add(new { path, bytes = bytes.Length, width, height, page = r.Page, pageCount = totalPages });
             }
 
             return JsonSerializer.Serialize(results);
@@ -125,7 +129,7 @@ public static class RenderTools
     /// <summary>Parses a 1-based page selection ("1", "1-3", "1,3") to a list, or null for "all".</summary>
     internal static IReadOnlyList<int>? ParsePageSelection(string? pages)
     {
-        if (string.IsNullOrWhiteSpace(pages))
+        if (string.IsNullOrWhiteSpace(pages) || pages.Trim().Equals("all", StringComparison.OrdinalIgnoreCase))
             return null;
 
         var result = new SortedSet<int>();

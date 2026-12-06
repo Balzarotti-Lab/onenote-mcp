@@ -95,11 +95,12 @@ public static class HierarchyTools
 
     [McpServerTool(Name = "onenote_find_pages")]
     [Description(
+        "ROUTING: start here to locate a page, THEN read it with onenote_get_page_structured (then onenote_render_page for ink). " +
         "Searches OneNote for pages by title/content and returns compact JSON hits with notebook AND section names " +
-        "(so same-titled pages are distinguishable). Searches ALL open notebooks by default and can return many " +
-        "unrelated hits — pass notebookId or sectionId to scope it. Exact-title matches are ranked first. Optional " +
-        "startDate/endDate filter by modified (or created) date. Usually followed by onenote_get_page_structured. " +
-        "version is optional (auto-detected).")]
+        "(so same-titled pages are distinguishable) plus each hit's sectionId — so you rarely need a separate hierarchy call. " +
+        "Searches ALL open notebooks by default and can return unrelated hits — pass notebookId or sectionId to scope it, " +
+        "or limit to cap the number of hits. Exact-title matches are ranked first. Optional startDate/endDate filter by " +
+        "modified (or created) date. version is optional (auto-detected).")]
     public static string FindPages(
         [Description("Search query text (typically a page title).")] string query,
         [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
@@ -107,13 +108,17 @@ public static class HierarchyTools
         [Description("Optional section object ID to scope the search to (narrower than notebookId).")] string? sectionId = null,
         [Description("Optional start of a date filter (inclusive), ISO 8601, e.g. 2026-01-01.")] string? startDate = null,
         [Description("Optional end of a date filter (inclusive), ISO 8601. Requires startDate.")] string? endDate = null,
-        [Description("Which date the filter applies to: 'created' or 'modified'. Default 'modified'.")] string dateField = "modified") =>
+        [Description("Which date the filter applies to: 'created' or 'modified'. Default 'modified'.")] string dateField = "modified",
+        [Description("Optional max number of hits to return (ranked best-first). 0 or less means no limit. Use e.g. 3 to cut noise from an unscoped search.")] int limit = 0) =>
         ToolVersion.GuardedAuto(version, Capability.FindPages, s =>
         {
-            // Scope the native search to the narrowest node available (section beats notebook).
-            var startNode = !string.IsNullOrWhiteSpace(sectionId) ? sectionId!
-                : !string.IsNullOrWhiteSpace(notebookId) ? notebookId!
-                : "";
+            // Scope the native search to the NOTEBOOK at most, never the section: when the
+            // native FindPages is rooted at a section, OneNote returns a section-rooted XML
+            // fragment with no <Notebook> ancestor, so every hit's notebookId/notebookName
+            // came back empty (D4). Scoping to the notebook (or the whole hierarchy) keeps
+            // the <Notebook> wrapper; the parser's sectionId filter then narrows to the
+            // section, giving the same precise hits WITH notebook info.
+            var startNode = !string.IsNullOrWhiteSpace(notebookId) ? notebookId! : "";
 
             DateTimeOffset? start = null, end = null;
             if (!string.IsNullOrWhiteSpace(startDate))
@@ -134,7 +139,7 @@ public static class HierarchyTools
             var useCreated = MapDateField(dateField);
             var xml = s.FindPages(query, OneNoteXmlSchema.Xs2013, startNode);
             return JsonSerializer.Serialize(HierarchyParser.ParsePageHits(
-                xml, query, notebookId, sectionId, start, end, useCreated), NavJson);
+                xml, query, notebookId, sectionId, start, end, useCreated, limit), NavJson);
         });
 
     [McpServerTool(Name = "onenote_find_pages_by_date")]

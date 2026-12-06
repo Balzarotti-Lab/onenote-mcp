@@ -246,9 +246,10 @@ public sealed class CompactPageParserTests
     }
 
     [Fact]
-    public void Table_RichCell_KeepsItems()
+    public void Table_MultiParagraphTextCell_JoinsToOneString()
     {
-        // A cell with two paragraphs cannot collapse to a single text value.
+        // D5: a cell with several plain paragraphs must still be a single string
+        // (paragraphs joined by "\n"), so header/body cells are consistently typed.
         var xml = Page(
             "<one:OE><one:Table>" +
             "<one:Row><one:Cell><one:OEChildren>" +
@@ -259,12 +260,35 @@ public sealed class CompactPageParserTests
         var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
 
         var table = Assert.IsType<TableItem>(page.Outlines.Single().Items.Single());
-        // A3: a multi-paragraph cell falls back to the object form with items.
+        Assert.Equal("line one\nline two", Assert.IsType<string>(table.Rows[0][0]));
+
+        // Serialized: the cell is a bare string, not an object.
+        var json = SerializeAndParse(page);
+        var cellJson = json.GetProperty("outlines")[0].GetProperty("items")[0].GetProperty("rows")[0][0];
+        Assert.Equal(JsonValueKind.String, cellJson.ValueKind);
+        Assert.Equal("line one\nline two", cellJson.GetString());
+    }
+
+    [Fact]
+    public void Table_NonTextCell_KeepsItemsObject()
+    {
+        // D5: only a cell holding non-text content (here an image) keeps the object form.
+        var xml = Page(
+            "<one:OE><one:Table>" +
+            "<one:Row><one:Cell><one:OEChildren>" +
+            "<one:OE><one:Image alt=\"sketch\" objectID=\"{IMG-9}\">" +
+            "<one:CallbackID callbackID=\"{CB-9}\"/>" +
+            "<one:Size width=\"10\" height=\"10\"/>" +
+            "</one:Image></one:OE>" +
+            "</one:OEChildren></one:Cell></one:Row>" +
+            "</one:Table></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        var table = Assert.IsType<TableItem>(page.Outlines.Single().Items.Single());
         var cell = Assert.IsType<CompactCell>(table.Rows[0][0]);
         Assert.NotNull(cell.Items);
-        Assert.Equal(2, cell.Items!.Count);
+        Assert.Single(cell.Items!);
 
-        // Serialized: the rich cell is an object with "items", not a bare string.
         var json = SerializeAndParse(page);
         var cellJson = json.GetProperty("outlines")[0].GetProperty("items")[0].GetProperty("rows")[0][0];
         Assert.Equal(JsonValueKind.Object, cellJson.ValueKind);
@@ -319,6 +343,24 @@ public sealed class CompactPageParserTests
 
         Assert.NotNull(page.Unsupported);
         Assert.Equal(2, page.Unsupported!["ink"]);
+
+        // D9: an ink page carries a next-step hint pointing to onenote_render_page.
+        Assert.NotNull(page.Hint);
+        Assert.Contains("onenote_render_page", page.Hint!);
+    }
+
+    [Fact]
+    public void NoHint_WhenPageHasNoInk()
+    {
+        // D9: a plain text page must NOT carry the ink hint.
+        var xml = Page("<one:OE quickStyleIndex=\"0\"><one:T><![CDATA[plain text only]]></one:T></one:OE>");
+        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 2000);
+
+        Assert.Null(page.Hint);
+
+        // And it is omitted from the serialized JSON (null-ignored).
+        var json = SerializeAndParse(page);
+        Assert.False(json.TryGetProperty("hint", out _));
     }
 
     [Fact]

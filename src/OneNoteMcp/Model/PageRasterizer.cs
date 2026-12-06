@@ -20,6 +20,14 @@ public sealed record RasterPage(byte[] Bytes, int Width, int Height, int Page, s
 /// </summary>
 public static class PageRasterizer
 {
+    /// <summary>Returns the total number of pages in <paramref name="pdf"/> (via PDFium).</summary>
+    public static int CountPages(byte[] pdf)
+    {
+        if (pdf is null || pdf.Length == 0)
+            throw new ArgumentException("PDF bytes are empty.", nameof(pdf));
+        return Conversion.GetPageCount(pdf, password: null);
+    }
+
     /// <summary>
     /// Renders <paramref name="pdf"/> to images. When <paramref name="maxWidth"/> or
     /// <paramref name="maxHeight"/> is set, each page is fit within that pixel box with

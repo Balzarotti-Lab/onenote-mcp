@@ -326,4 +326,20 @@ public sealed class HierarchyParserTests
         // Only the two March pages fall in range; the January page is excluded.
         Assert.Equal(new[] { "{P1}", "{P2}" }, hits.Select(h => h.Id).OrderBy(x => x).ToArray());
     }
+
+    [Fact]
+    public void ParsePageHits_LimitCapsToBestRankedHits()
+    {
+        // D10: an unscoped search matches 3 pages; limit=1 keeps only the top-ranked one.
+        var all = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary");
+        Assert.True(all.Count >= 2);
+
+        var limited = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary", limit: 1);
+        Assert.Single(limited);
+        Assert.Equal("{P1}", limited[0].Id); // exact-title match stays first
+
+        // limit <= 0 means no cap.
+        var unlimited = HierarchyParser.ParsePageHits(RankingXml, "RNA observation summary", limit: 0);
+        Assert.Equal(all.Count, unlimited.Count);
+    }
 }

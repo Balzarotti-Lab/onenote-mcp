@@ -28,16 +28,18 @@ public static class PageReadTools
 
     [McpServerTool(Name = "onenote_get_page_structured")]
     [Description(
-        "Returns a page as compact JSON (text, headings, lists, tables, image handles) — typically ~10x smaller than " +
-        "onenote_get_page. Use this to READ a page. By default it OMITS empty paragraphs/rows, author/timestamps, and " +
-        "OCR text. Images appear as img: handles, not pixels — fetch pixels only when needed with " +
+        "ROUTING: the main way to READ a page — call after onenote_find_pages; if the result has a hint or {\"kind\":\"ink\"}, " +
+        "follow it to onenote_render_page. Returns a page as compact JSON (text, headings, lists, tables, image handles) — " +
+        "typically ~10x smaller than onenote_get_page. By default it OMITS empty paragraphs/rows, author/timestamps, and " +
+        "OCR text. Table cells are strings (multi-paragraph cells joined by \\n); a cell is an object only when it holds " +
+        "non-text content. Images appear as img: handles, not pixels — fetch pixels only when needed with " +
         "onenote_get_binary_page_content. `unsupported` items are content the reader cannot convert to text; if one has " +
-        "{\"kind\":\"ink\"} the page is handwriting and its text is NOT here — render it with onenote_render_page. " +
-        "version is optional (auto-detected).")]
+        "{\"kind\":\"ink\"} the page is handwriting and its text is NOT here (a top-level `hint` says so) — render it with " +
+        "onenote_render_page. version is optional (auto-detected).")]
     public static string GetPageStructured(
         [Description("OneNote object ID of the page.")] string pageId,
         [Description("Detail level: compact (default) or full (adds objectId, author, and timestamps to items).")] string detail = "compact",
-        [Description("When true, joined OCR text is attached to images. Per-word OCR boxes are never emitted. Default false.")] bool includeOcr = false,
+        [Description("When true, joined OCR text is attached to images. Good for text screenshots, but WEAK on charts/plots (often only tick numbers, no axis titles) and garbled on complex screenshots — for those, fetch the image with onenote_get_binary_page_content and view it. Per-word OCR boxes are never emitted. Default false.")] bool includeOcr = false,
         [Description("When true, empty paragraphs and empty table rows are retained (layout-faithful). Default false.")] bool keepEmpty = false,
         [Description("Maximum number of items to emit; the result is marked truncated when exceeded. Default 2000.")] int maxItems = 2000,
         [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null) =>

@@ -14,7 +14,10 @@ public sealed class RenderToolsTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("   ")]
-    public void ParsePageSelection_NullOrBlank_MeansAll(string? input)
+    [InlineData("all")]
+    [InlineData("ALL")]
+    [InlineData(" All ")]
+    public void ParsePageSelection_NullOrBlankOrAll_MeansAll(string? input)
     {
         Assert.Null(RenderTools.ParsePageSelection(input));
     }
