@@ -17,6 +17,18 @@ namespace OneNoteMcp.Tools;
 [SupportedOSPlatform("windows")]
 public static class HierarchyTools
 {
+    /// <summary>
+    /// JSON options for the compact nav payloads: camelCase keys (consistent with the
+    /// other tools' lowercase fields) and null properties omitted, so e.g. a hierarchy
+    /// node with no children is just {"type","id","name"} rather than carrying
+    /// "children":null noise.
+    /// </summary>
+    private static readonly JsonSerializerOptions NavJson = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+    };
+
     [McpServerTool(Name = "onenote_list_notebooks")]
     [Description(
         "Lists all open notebooks as compact JSON (id, name, path, lastModified, flags). Small. " +
@@ -26,7 +38,7 @@ public static class HierarchyTools
         [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major, or a CLSID. Optional; auto-detected when omitted.")] string? version = null) =>
         ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
             JsonSerializer.Serialize(HierarchyParser.ParseNotebooks(
-                s.GetHierarchy("", OneNoteScope.HsNotebooks, OneNoteXmlSchema.Xs2013))));
+                s.GetHierarchy("", OneNoteScope.HsNotebooks, OneNoteXmlSchema.Xs2013)), NavJson));
 
     [McpServerTool(Name = "onenote_list_pages")]
     [Description(
@@ -43,7 +55,7 @@ public static class HierarchyTools
             if (string.IsNullOrWhiteSpace(sectionId))
                 throw new ArgumentException("sectionId is required.", nameof(sectionId));
             var xml = s.GetHierarchy(sectionId, OneNoteScope.HsPages, OneNoteXmlSchema.Xs2013);
-            return JsonSerializer.Serialize(HierarchyParser.ParsePageList(xml, limit, offset));
+            return JsonSerializer.Serialize(HierarchyParser.ParsePageList(xml, limit, offset), NavJson);
         });
 
     [McpServerTool(Name = "onenote_list_hierarchy")]
@@ -66,7 +78,7 @@ public static class HierarchyTools
                 _ => OneNoteScope.HsPages,
             };
             var xml = s.GetHierarchy(startNodeId ?? "", scope, OneNoteXmlSchema.Xs2013);
-            return JsonSerializer.Serialize(HierarchyParser.ParseHierarchyTree(xml, clamped));
+            return JsonSerializer.Serialize(HierarchyParser.ParseHierarchyTree(xml, clamped), NavJson);
         });
 
     [McpServerTool(Name = "onenote_get_hierarchy")]
@@ -122,7 +134,7 @@ public static class HierarchyTools
             var useCreated = MapDateField(dateField);
             var xml = s.FindPages(query, OneNoteXmlSchema.Xs2013, startNode);
             return JsonSerializer.Serialize(HierarchyParser.ParsePageHits(
-                xml, query, notebookId, sectionId, start, end, useCreated));
+                xml, query, notebookId, sectionId, start, end, useCreated), NavJson);
         });
 
     [McpServerTool(Name = "onenote_find_pages_by_date")]
@@ -149,7 +161,7 @@ public static class HierarchyTools
             var useCreated = MapDateField(dateField);
             var xml = s.GetHierarchy(notebookId ?? "", OneNoteScope.HsPages, OneNoteXmlSchema.Xs2013);
             return JsonSerializer.Serialize(
-                HierarchyParser.ParsePagesByDate(xml, start, end, useCreated));
+                HierarchyParser.ParsePagesByDate(xml, start, end, useCreated), NavJson);
         });
 
     /// <summary>Parses a required ISO-8601 date/datetime argument, throwing a clear error on failure.</summary>

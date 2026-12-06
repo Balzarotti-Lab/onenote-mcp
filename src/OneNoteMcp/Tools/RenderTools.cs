@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
-using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.Versioning;
@@ -32,8 +31,9 @@ public static class RenderTools
         "Renders a page to image file(s) in ONE call: publishes it to PDF, rasterizes to bounded PNG/JPEG, " +
         "writes one file per page to a temp dir, and returns JSON [{path,bytes,width,height,page}] (no base64). " +
         "This is the ONLY way to read an ink/handwriting page (onenote_get_page_structured can only flag ink as " +
-        "unsupported). Slow (seconds per page) because it publishes — do not loop it. Set cropToInk=true to crop to " +
-        "the handwriting's bounding box. Size is bounded by maxWidth/maxHeight (aspect preserved) or dpi (default small). " +
+        "unsupported). Slow (seconds per page) because it publishes — do not loop it. Set cropToInk=true to trim the " +
+        "blank page margins around ALL content (title, text, images, ink) — it only removes uniform background, never " +
+        "content. Size is bounded by maxWidth/maxHeight (aspect preserved) or dpi (default small). " +
         "version is optional (auto-detected).")]
     public static string RenderPage(
         [Description("OneNote object ID of the page to render.")] string pageId,
@@ -44,17 +44,21 @@ public static class RenderTools
         [Description("Output format: png (default) or jpeg.")] string format = "png",
         [Description("JPEG quality 1-100 (ignored for png). Default 80.")] int quality = 80,
         [Description("Pages to render, 1-based: e.g. \"1\", \"1-3\", \"1,3\". Omit to render all pages.")] string? pages = null,
-        [Description("When true, crop to the bounding box of the page's ink/handwriting (best-effort; PDF/OneNote point offset is approximate).")] bool cropToInk = false,
+        [Description("When true, trim the blank page margins around ALL content (title, text, images, ink). Trims only uniform background, so it never removes content; a fully blank page is returned whole.")] bool cropToInk = false,
         [Description("Optional directory to write images to; created if missing. Defaults to a temp directory.")] string? outputDir = null) =>
         ToolVersion.GuardedAuto(version, Capability.Publish, session =>
         {
-            RectangleF? crop = cropToInk ? FindInkBbox(session, pageId) : null;
-
             var pdfBytes = PublishToPdf(session, pageId);
 
             var pageList = ParsePageSelection(pages);
+            // Always rasterize the FULL page. Cropping to ink is done afterwards in pixel
+            // space (ImageProcessing.TrimToContent): OneNote ink coordinates (points, from
+            // the page origin) do NOT map cleanly onto PDFium's crop box (PDF points, plus
+            // the publish margins/header), so an upstream crop silently dropped the title
+            // and trailing bullets. Trimming uniform background from the rendered bitmap
+            // can only remove blank margins, never content.
             var rasters = PageRasterizer.RasterizePdf(
-                pdfBytes, dpi, maxWidth, maxHeight, crop, format, quality, pageList);
+                pdfBytes, dpi, maxWidth, maxHeight, crop: null, format, quality, pageList);
 
             if (rasters.Count == 0)
                 throw new InvalidOperationException(
@@ -64,14 +68,28 @@ public static class RenderTools
             var results = new List<object>();
             foreach (var r in rasters)
             {
+                var bytes = r.Bytes;
+                var width = r.Width;
+                var height = r.Height;
+                if (cropToInk)
+                {
+                    var trimmed = ImageProcessing.TrimToContent(r.Bytes, InkCropPaddingPx, format, quality);
+                    bytes = trimmed.Bytes;
+                    width = trimmed.Width;
+                    height = trimmed.Height;
+                }
+
                 var ext = r.Format == "jpeg" ? "jpg" : "png";
                 var fileName = BinaryExtractor.BuildFileName("page", r.Page, ext);
-                var path = BinaryExtractor.WriteBinary(dir, fileName, r.Bytes);
-                results.Add(new { path, bytes = r.Bytes.Length, width = r.Width, height = r.Height, page = r.Page });
+                var path = BinaryExtractor.WriteBinary(dir, fileName, bytes);
+                results.Add(new { path, bytes = bytes.Length, width, height, page = r.Page });
             }
 
             return JsonSerializer.Serialize(results);
         });
+
+    /// <summary>Margin (pixels) kept around the content when cropToInk trims the blank page margins.</summary>
+    private const int InkCropPaddingPx = 16;
 
     /// <summary>
     /// Publishes the page to a temporary PDF and returns its bytes, cleaning up the temp
@@ -102,25 +120,6 @@ public static class RenderTools
         {
             DeleteIfExists(pdfPath);
         }
-    }
-
-    /// <summary>
-    /// Parses the structured page and returns the bounding box of its aggregated ink
-    /// item (in OneNote points), or null when the page has no ink bbox. Used for
-    /// cropToInk; the OneNote→PDF point offset is not exact, so the crop is approximate.
-    /// </summary>
-    private static RectangleF? FindInkBbox(OneNoteSession session, string pageId)
-    {
-        var xml = session.GetPageContent(pageId, PageInfoMapper.MapDetail("fileType"), OneNoteXmlSchema.Xs2013);
-        var page = CompactPageParser.ParsePage(xml, includeOcr: false, maxItems: 5000);
-
-        var bbox = page.Items?
-            .OfType<UnsupportedItem>()
-            .FirstOrDefault(u => u.Kind == "ink" && u.Bbox is not null)?.Bbox;
-
-        return bbox is null
-            ? null
-            : new RectangleF((float)bbox.X, (float)bbox.Y, (float)bbox.W, (float)bbox.H);
     }
 
     /// <summary>Parses a 1-based page selection ("1", "1-3", "1,3") to a list, or null for "all".</summary>
