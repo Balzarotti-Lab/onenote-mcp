@@ -163,10 +163,10 @@ def s_typed(c, cfg, args):
     if not spec: return
     hit, why = find_page(c, spec)
     if not hit: rec("typed", "locate page", "FAIL", why); return
-    raw, e1, _ = c.call("onenote_get_page", {"pageId": hit["id"]})
+    raw, e1, _ = c.call("onenote_get_page", {"pageId": hit["id"], "detail": "basic"})
     st, e2, secs = c.call_json("onenote_get_page_structured", {"pageId": hit["id"]})
     if e1 or e2 or not isinstance(st, dict):
-        rec("typed", "read", "FAIL", str(st)[:200]); return
+        rec("typed", "read", "FAIL", f"raw_err={e1} structured_err={e2}: {(raw if e1 else str(st))[:300]}"); return
     rec("typed", "has outlines", "PASS" if st.get("outlines") else "FAIL", f"{len(st.get('outlines', []))} outlines")
     ratio = len(json.dumps(st)) / max(1, len(raw))
     rec("typed", "structured much smaller than raw XML", "PASS" if ratio < 0.3 else "WARN", f"{ratio:.1%} of raw ({len(raw)}B raw)")
