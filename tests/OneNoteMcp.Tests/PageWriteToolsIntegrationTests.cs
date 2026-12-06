@@ -51,7 +51,7 @@ public sealed class PageWriteToolsIntegrationTests
             // Seed the page with a title we keep and a body run we will mutate.
             PageWriteTools.UpdatePage(FixtureNotebook.TestVersion, BuildPageXml(pageId, "Keep This Title", "old-body-value"));
 
-            var before = PageReadTools.GetPage(FixtureNotebook.TestVersion, pageId, "basic");
+            var before = PageReadTools.GetPage(pageId, "basic", FixtureNotebook.TestVersion);
             Assert.Contains("old-body-value", before);
 
             // Mutate only the body run in the fetched XML, then write it back.
@@ -59,7 +59,7 @@ public sealed class PageWriteToolsIntegrationTests
             Assert.Contains("new-body-value", mutated); // guard: the replace actually changed the fetched XML
             PageWriteTools.UpdatePage(FixtureNotebook.TestVersion, mutated);
 
-            var after = PageReadTools.GetPage(FixtureNotebook.TestVersion, pageId, "basic");
+            var after = PageReadTools.GetPage(pageId, "basic", FixtureNotebook.TestVersion);
             Assert.Contains("new-body-value", after);       // mutation applied
             Assert.DoesNotContain("old-body-value", after);  // old value gone
             Assert.Contains("Keep This Title", after);       // untouched content preserved

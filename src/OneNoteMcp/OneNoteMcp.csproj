@@ -16,6 +16,15 @@
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol" Version="1.4.0" />
     <PackageReference Include="Microsoft.Extensions.Hosting" Version="8.0.1" />
+    <!--
+      Page rendering (onenote_render_page): PDFtoImage rasterizes the PDF produced
+      by the Publish API using its bundled PDFium native (win-x64 restored via the
+      RuntimeIdentifiers above); SkiaSharp decodes/resizes/encodes the resulting
+      bitmaps to bounded PNG/JPEG. Also used by onenote_get_binary_page_content to
+      downscale large images before an agent views them.
+    -->
+    <PackageReference Include="SkiaSharp" Version="2.88.8" />
+    <PackageReference Include="PDFtoImage" Version="4.1.1" />
   </ItemGroup>
 
   <!--

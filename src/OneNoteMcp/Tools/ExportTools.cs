@@ -29,7 +29,12 @@ public static class ExportTools
     private const int MaxTitleLength = 80;
 
     [McpServerTool(Name = "onenote_export_pdf")]
-    [Description("Exports a OneNote page or section to PDF via the Publish API. mode 'single' writes one PDF to outputPath (a file path); mode 'perPage' writes one PDF per page into outputPath (a directory). Returns a JSON array of the produced file paths.")]
+    [Description(
+        "Exports a page or section to PDF file(s) via the Publish API; returns a JSON array of the produced file paths. " +
+        "Slow (seconds per page) and OneNote can wedge when publishes are hammered — do not loop it; perPage mode already " +
+        "paces itself with interPublishDelayMs. mode 'single' writes one PDF to outputPath (a file); 'perPage' writes one " +
+        "PDF per page into outputPath (a directory). To READ an ink/handwriting page as an image instead, prefer " +
+        "onenote_render_page (it also rasterizes). version is required.")]
     public static string ExportPdf(
         [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
         [Description("OneNote object ID of the page or section to export.")] string nodeId,

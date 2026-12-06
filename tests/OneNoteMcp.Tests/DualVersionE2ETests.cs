@@ -51,7 +51,7 @@ public sealed class DualVersionRoutingTests : IDisposable
             return new FakeOneNoteApp { ReturnValue = "<Notebooks/>" };
         };
 
-        var result = HierarchyTools.GetHierarchy("2007", "node", "notebooks");
+        var result = HierarchyTools.GetHierarchy("node", "notebooks", "2007");
 
         Assert.Equal(Clsid2007, captured, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("Notebooks", result);
@@ -299,11 +299,11 @@ public sealed class DualVersionComTests : IDisposable
         // returning early on a COM error here cannot mask a routing regression — it
         // only tolerates a OneNote server that will not launch under automation.
 
-        var modernXml = HierarchyTools.GetHierarchy("2016", "", "notebooks");
+        var modernXml = HierarchyTools.GetHierarchy("", "notebooks", "2016");
         if (!modernXml.Contains("OneNote error 0x"))
             Assert.Contains("office/onenote/2013/onenote", modernXml);
 
-        var legacyXml = HierarchyTools.GetHierarchy("2007", "", "notebooks");
+        var legacyXml = HierarchyTools.GetHierarchy("", "notebooks", "2007");
         if (!legacyXml.Contains("OneNote error 0x"))
             Assert.Contains("office/onenote/2007/onenote", legacyXml);
     }

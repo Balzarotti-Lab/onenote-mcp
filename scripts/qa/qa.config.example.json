@@ -1,0 +1,7 @@
+{
+  "_comment": "Copy to qa.config.json (git-ignored) and adjust names to your notebooks. Read-only: nothing is created or modified; render output goes to the OS temp dir.",
+  "hierarchy": { "notebook": "Francisco @ VBC", "sectionGroup": "Funding", "plainSection": "FWF" },
+  "inkPage":   { "notebook": "Alba @ BL", "section": "Drawings", "title": "Quadscanner" },
+  "typedPage": { "notebook": "Francisco @ VBC", "section": "ERC-CoG-2027", "title": "Ideas" },
+  "emptyPage": { "notebook": "Francisco @ VBC", "section": "ERC-CoG-2027", "title": "Timeline" }
+}

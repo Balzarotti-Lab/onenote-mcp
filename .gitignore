@@ -20,3 +20,7 @@ __pycache__/
 ## OS
 Thumbs.db
 .DS_Store
+
+scripts/qa/qa.config.json
+qa-reports/
+out/

@@ -5,9 +5,11 @@ Microsoft OneNote (desktop) to MCP clients such as Claude Code. It drives OneNot
 through the **early-bound** OneNote COM automation API on Windows, so the OneNote
 desktop app must be installed and able to run.
 
-> **Status:** v1 tool surface complete — 21 tools covering diagnostics, hierarchy
-> discovery, page read/write, file extraction, notebook/section/page CRUD, and
-> PDF/`.one`/`.onepkg` export plus format detection & conversion.
+> **Status:** tool surface complete — 43 tools covering diagnostics/health, hierarchy
+> discovery & lean navigation, page read (raw XML **and** compact structured JSON),
+> single-call page/ink **rendering to image**, image fetch with downscale, file
+> extraction, notebook/section/page CRUD, and PDF/`.one`/`.onepkg` export plus format
+> detection & conversion. See **[For agents](#for-agents)** for how to use it efficiently.
 
 ## Architecture
 
@@ -64,15 +66,28 @@ sequenceDiagram
 Several OneNote desktop generations can be installed side by side (for example
 OneNote **2007** and OneNote **2016/2019/365**), and their COM `IApplication`
 interfaces are *not* identical — the 2007 (v12) server is missing six methods
-added in later releases. To keep routing unambiguous, **every tool takes a
-required `version` token as its first parameter**. There is no default and no
-implicit "current version" fallback: an empty or unknown token returns a
-structured error rather than guessing.
+added in later releases. Every tool accepts a `version` token to keep routing
+unambiguous.
 
-> **Why no default?** Installing OneNote 2007 repoints the version-independent
-> `OneNote.Application` ProgID (its `CurVer`) at the 2007 server. Relying on the
-> registered default would therefore silently route to whichever version last
-> won that registry key. Passing an explicit `version` removes that ambiguity.
+**On the reading & navigation tools `version` is optional** (`onenote_ping`,
+`onenote_list_notebooks`, `onenote_list_pages`, `onenote_list_hierarchy`,
+`onenote_get_hierarchy`, `onenote_find_pages`, `onenote_find_pages_by_date`,
+`onenote_get_page`, `onenote_get_page_structured`, `onenote_get_page_info`,
+`onenote_get_binary_page_content`, `onenote_render_page`, `onenote_diagnostics`):
+when omitted it is **auto-detected** from the registry, so an agent that just wants
+to read does not have to discover the version first. A single installed OneNote is
+detected cleanly; pass the token explicitly to disambiguate a multi-version machine.
+
+**The mutation, export, and notebook/section-CRUD tools still require an explicit
+`version`** — those operations change data or are version-sensitive, so they fail
+fast on an empty or unknown token rather than guessing. An unknown token always
+returns a structured error.
+
+> **Why require it for writes?** Installing OneNote 2007 repoints the
+> version-independent `OneNote.Application` ProgID (its `CurVer`) at the 2007 server.
+> Relying on the registered default would silently route to whichever version last
+> won that registry key. Auto-detection is convenient for reads; an explicit
+> `version` removes that ambiguity where it matters most.
 
 Call **`onenote_list_versions`** (the one tool that takes *no* `version` arg) to
 discover what is installed — it reports each version's display name, CLSID, exe
@@ -229,6 +244,42 @@ To run a published binary instead of `dotnet run`:
 }
 ```
 
+## For agents
+
+The server also ships this guidance as its MCP **`instructions`** string, so a client
+shows it at connect time (source: [`ServerInstructions.cs`](src/OneNoteMcp/ServerInstructions.cs);
+a test asserts it stays non-empty and names the current tools).
+
+- **Start with `onenote_ping`** to confirm the server is up and see which OneNote is
+  detected. On reading/navigation tools `version` is optional (auto-detected).
+- **Navigate cheaply.** Map structure with `onenote_list_notebooks`, then
+  `onenote_list_hierarchy` (depth 1–3, names + ids) or `onenote_list_pages` (one
+  section). To find a page use `onenote_find_pages` — it searches **all** open
+  notebooks and can return many unrelated hits, so pass `notebookId`/`sectionId` to
+  scope it. Exact-title matches rank first and each hit carries its notebook and
+  section name. (`find → read`.)
+- **Read with `onenote_get_page_structured`, not `onenote_get_page`.** The structured
+  reader returns compact JSON ~10× smaller and omits empty paragraphs/rows,
+  author/timestamps, and OCR by default. Use raw `onenote_get_page` only to prepare
+  XML edits.
+- **Images are handles (`img:…`), not pixels.** Fetch pixels only when you must look
+  at an image, with `onenote_get_binary_page_content`, and downscale with
+  `maxDimension`. OCR text is available with `includeOcr=true` and is often enough for
+  screenshots/plots; it is off by default to save tokens. (`read → fetch image`.)
+- **Check `unsupported` and `warnings` in every result.** If a page has
+  `{"kind":"ink"}` items, the content is handwriting and its text is **not** in the
+  output — render it with `onenote_render_page` and look at the image. Never report an
+  ink page as empty. (`ink warning → render`.) Big pages: use `maxItems` and check
+  `truncated`.
+- **Writing/structure:** read raw XML with `onenote_get_page`, edit it, write back
+  with `onenote_update_page`. The COM XML does **not** expose table cell spans or
+  floating-object layout, and ink is never converted to text.
+- **Costs & cautions:** publish/export (`onenote_render_page`, `onenote_export_pdf`)
+  are slow (seconds per page) and OneNote can wedge when hammered — do not loop them.
+  Destructive tools (`onenote_delete_page`, `onenote_delete_node`,
+  `onenote_delete_page_content`, `onenote_merge_sections`, `onenote_convert_section`)
+  change or remove data and need explicit user intent.
+
 ## Tool catalog
 
 All object IDs are OneNote object IDs obtained from the hierarchy tools. All file
@@ -237,26 +288,42 @@ mutations, JSON arrays of paths for exports, raw OneNote XML for reads). COM
 failures are **returned** in the tool result as human-readable text (see
 [Troubleshooting](#troubleshooting)), never thrown across the protocol.
 
+> On the read/navigation tools below, `version` is **optional** (auto-detected); it is
+> omitted from the parameter column for brevity. The mutation/export/CRUD tools still
+> take a required `version` first.
+
 ### Diagnostics
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `onenote_diagnostics` | *(none)* | Server version, detected OneNote version, running state, open-notebook count, last error. |
+| `onenote_ping` | *(none)* | Fast health check (no COM): JSON `{server, oneNote, running}`. Use first to confirm the server is up. |
+| `onenote_diagnostics` | *(version optional)* | Server version, detected OneNote version, running state, open-notebook count, last error. |
 
 ### Hierarchy / discovery
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `onenote_list_notebooks` | *(none)* | JSON of open notebooks: `id`, `name`, `path`, flags. |
+| `onenote_list_notebooks` | *(none)* | Compact JSON of open notebooks: `id`, `name`, `path`, flags. |
+| `onenote_list_pages` | `sectionId`, `limit?`, `offset?` | Compact JSON `[{id,title,level,lastModified}]` for one section, with paging. |
+| `onenote_find_nodes` | `query`, `types?`, `startNodeId?`, `limit?` | Finds notebooks / section groups / sections by NAME (case- and accent-insensitive); hits carry the full `path` and an `id` to scope other tools. Pages: use `onenote_find_pages`. |
+| `onenote_list_hierarchy` | `depth?` (1–3), `startNodeId?` | Depth-limited tree (names + ids only) as compact JSON; much smaller than raw XML. Sub-pages carry `level`. |
 | `onenote_get_hierarchy` | `nodeId` (empty = root), `scope` (`notebooks`\|`sections`\|`pages`) | Raw OneNote hierarchy XML. |
-| `onenote_find_pages` | `query` | Matching pages: `id`, `title`, `sectionId`. |
+| `onenote_find_pages` | `query`, `notebookId?`, `sectionId?`, `startDate?`, `endDate?`, `dateField?` | Ranked hits (exact title first) with notebook **and** section names; scope to cut unrelated hits. |
+| `onenote_find_pages_by_date` | `startDate`, `endDate?`, `notebookId?`, `dateField?` | Pages whose created/modified date is in range: `id`, `title`, `sectionId`. |
 
 ### Page read
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `onenote_get_page` | `pageId`, `detail` (`basic`\|`selection`\|`binaryData`\|`fileType`\|`all`) | Raw OneNote page XML at the requested detail level. |
+| `onenote_get_page` | `pageId`, `detail` (`basic`\|`selection`\|`binaryData`\|`fileType`\|`all`) | Raw OneNote page XML (large). Use for XML edits; for reading prefer the structured tool. |
+| `onenote_get_page_structured` | `pageId`, `detail?`, `includeOcr?`, `keepEmpty?`, `maxItems?`, `collapseInk?` | Compact JSON (~10× smaller): text, headings, lists, tables, image handles. Flags a content-less page with `"empty":true`; `collapseInk=true` folds ink-only outlines into one aggregate item. The reader for agents. |
 | `onenote_get_page_info` | `pageId` | Summary metadata: `id`, `title`, timestamps, author, level. |
+
+### Page render
+
+| Tool | Parameters | Returns |
+| --- | --- | --- |
+| `onenote_render_page` | `pageId`, `dpi?`, `maxWidth?`, `maxHeight?`, `format?`, `quality?`, `pages?` (e.g. `"2-"` = page 2 to the end), `cropToInk?`, `outputDir?`, `includeImage?` | Publishes the page to PDF, rasterizes to bounded PNG/JPEG, writes one file per page, returns `[{path,bytes,width,height,page,pageCount}]`; `includeImage=true` also returns the image(s) inline (max 4 / 3 MB) for clients that cannot open the path. The **only** way to read ink. Slow — do not loop. |
 
 ### Extraction
 
@@ -269,7 +336,7 @@ failures are **returned** in the tool result as human-readable text (see
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `onenote_get_binary_page_content` | `pageId`, `callbackId`, `outputDir?` | Decodes a callback-backed binary to disk; JSON `{path, bytes}`. Omit `outputDir` to write to a temp directory. |
+| `onenote_get_binary_page_content` | `pageId`, `callbackId` (bare id **or** full `img:` handle), `maxDimension?`, `format?`, `quality?`, `outputDir?` | Decodes one image/file to disk; JSON `{path, bytes[, width, height, format]}`. `maxDimension` downscales large images before viewing; `format`=`png`\|`jpeg` re-encodes. Omit `outputDir` for a temp dir. |
 | `onenote_delete_page_content` | `pageId`, `objectId` | Deletes a single content object from the page. |
 
 ### Notebook / section CRUD
