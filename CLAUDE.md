@@ -21,10 +21,12 @@ and this file win).
 
 ## 2. Hard rules (do not break without the owner's explicit OK)
 
-1. **Git remotes:** `origin` = PetePeter upstream (NOT ours — never push there).
-   `myfork` = Balzarotti-Lab (ours). Push only to `myfork`, and only when asked.
-2. **Branch:** work on `feature/structured-read` (or a new `feature/*` branch off it).
-   Never commit straight to `main`. No PRs, no merges, no GitHub releases unless asked.
+1. **Git remotes:** never push to PetePeter's upstream (`PetePeter/onenote-mcp`). Ours is
+   `Balzarotti-Lab/onenote-mcp`. In the original VM clone `origin` = upstream and `myfork` = ours;
+   in the cloud/PC clones `origin` already points at ours — run `git remote -v` first. Push only when asked.
+2. **Branch:** work on a `feature/*` branch (`feature/structured-read` is merged into `main` as of PR #2;
+   branch new work off `main`). Never commit straight to `main`. No PRs, no merges, no GitHub releases unless asked.
+   Cloud agent sessions are not allowed to create GitHub releases (HTTP 403) — the owner creates them.
 3. Commit identity: `fbalzarotti <fbalzarotti@users.noreply.github.com>`. Stage explicit
    paths; never commit stray local files (e.g. `.abacus.donotdelete`).
 4. **A5 (writing pages from compact JSON) is gated:** do not implement it until the owner
@@ -49,7 +51,7 @@ $env:ONENOTE_COM_REQUIRED=1; dotnet test OneNoteMcp.sln   # fail (not skip) with
 
 - COM-free unit tests (run anywhere, fast): filter
   `FullyQualifiedName~ImageProcessing|FullyQualifiedName~HierarchyParser|FullyQualifiedName~ServerScaffold|FullyQualifiedName~ServerInstructions|FullyQualifiedName~ServerInitialize|FullyQualifiedName~ImageHandle|FullyQualifiedName~RenderTools|FullyQualifiedName~CompactPageParser`
-  (114 passing at commit `748c970`).
+  (132 passing at commit `69dc3b6`; the cloud container can run them: install `dotnet-sdk-8.0` via apt and set `EnableWindowsTargeting=true`).
 - Integration tests build a fixture notebook in `%TEMP%` via COM and tear it down.
 - Test build for the owner (self-contained, embeds the git hash so `onenote_ping` reports
   `1.0.0+<sha>`; delete obj/bin first or the hash can go stale):
@@ -60,6 +62,13 @@ $env:ONENOTE_COM_REQUIRED=1; dotnet test OneNoteMcp.sln   # fail (not skip) with
   Commit BEFORE publishing so the hash matches. Deploy = copy `out\onenote-mcp\*` over
   `C:\temp\pp-onenote-mcp\` (quit Claude Desktop first — the exe is locked while running),
   then fully restart Claude Desktop so it re-fetches `tools/list`.
+- **Cloud→PC QA loop (preferred):** a cloud session builds (`dotnet publish -r win-x64 --self-contained`,
+  `EnableWindowsTargeting=true`), sends the zip to the owner in chat; the owner downloads it; a local Claude Code
+  session on the PC (reached with `send_message`; its replies do not come back, read its transcript with `list_events`)
+  runs `scripts\Install-Build.ps1 -Zip <zip> -RunQA` (installs to `%LOCALAPPDATA%\onenote-mcp-test`; `-Promote` also
+  replaces Claude Desktop's `%LOCALAPPDATA%\onenote-mcp`, which needs a Desktop restart). `scripts/qa/live_qa.py`
+  drives the exe over stdio (read-only); config in `scripts/qa/qa.config.json` (git-ignored; see `.example`). See
+  `docs/local-dev-setup.md`.
 - `scripts/Verify-Instructions.ps1` pipes `initialize` into the exe and prints PASS if the
   `instructions` field is present.
 - `deployToClaude.py` registers a published copy with Claude **Code** (user scope).
@@ -110,11 +119,11 @@ Canonical read path:
 (cheap: `format=jpeg`, `maxWidth` 500–800 ≈ 40 KB vs ≈146 KB default PNG) →
 `get_binary_page_content` only to view one specific image. Typed pages never need a render.
 
-## 6. Feature spec — current behaviour (as of `748c970`)
+## 6. Feature spec — current behaviour (as of `69dc3b6`, merged in PR #2)
 
-**`onenote_get_page_structured(pageId, detail="compact"|"full", includeOcr=false, keepEmpty=false, maxItems=2000, version?)`**
+**`onenote_get_page_structured(pageId, detail="compact"|"full", includeOcr=false, keepEmpty=false, maxItems=2000, version?, collapseInk=false)`**
 - Fetches page XML with PageInfo `fileType` (NOT `binaryData`, which suppresses CallbackIDs).
-- Output: `{id, title, level, outlines:[{position?, width?, items:[...]}], unsupported?, hint?, truncated, truncatedReason?}`.
+- Output: `{id, title, level, outlines:[{position?, width?, items:[...]}], items?, unsupported?, hint?, empty?, truncated, truncatedReason?}`.
 - Items (`type` first): `paragraph{text}` (links kept as `[text](url)`, other inline HTML
   flattened), `heading{level,text}` (from QuickStyleDef), `list_item{list:bullet|number, indent, number?, text}`,
   `image{handle, layout, width?, height?, alt?, ocr?}`, `table{columns, has_header, rows}`,
@@ -123,7 +132,7 @@ Canonical read path:
   `""`), and an object `{items:[...]}` only when it holds non-text content.
 - Defaults omit empty paragraphs/rows, author/timestamps/objectIds, OCR. `detail=full`
   adds objectId/author/lastModified. Per-word OCR boxes are never emitted.
-- Ink → `unsupported{kind:"ink"}` + top-level `hint` telling the agent to render.
+- Ink → `unsupported{kind:"ink"}` + top-level `hint` telling the agent to render (and to check `pageCount` / use `pages="all"`). `collapseInk=true` folds ink-only outlines into one `{kind:ink,count}` item (≈9.8 KB → 0.75 KB on the live test page). A page with no content at all gets `"empty":true`.
 - Target sizes (measured live): typical page ≈10× smaller than raw; table page
   "Unlimited exposures in MF FPGA" ≤5% of raw.
 
@@ -134,17 +143,19 @@ Canonical read path:
 → writes file, returns `{path, bytes, ...}`; pageId optional when given a full handle;
 a bare callback id without pageId gives a clear "pageId required" error.
 
-**`onenote_render_page(pageId, dpi=96, maxWidth?, maxHeight?, format="png", quality=80, pages="1", cropToInk=false, outputDir?, version?)`**
+**`onenote_render_page(pageId, dpi=96, maxWidth?, maxHeight?, format="png", quality=80, pages="1", cropToInk=false, outputDir?, version?, includeImage=false)`**
 → Publish API → PDF → PDFtoImage/SkiaSharp raster → `[{path, bytes, width, height, page, pageCount}]`.
-`pages`: `"1"`, `"1-3"`, `"1,3"`, `"all"` (case/space-insensitive). `cropToInk` trims only
+`pages`: `"1"`, `"1-3"`, `"1,3"`, `"2-"` (page 2 to the end), `"all"` (case/space-insensitive); invalid values throw a clear error (validated before the slow publish). `includeImage=true` also returns the page image(s) inline as MCP image content (max 4 images / 3 MB) — the only way a cloud-linked session can see a render, since the file path is on the PC; the tool returns `CallToolResult` with a text block identical to the string result. `cropToInk` trims only
 uniform blank margins (never drops content; small saving on ruled pages — by design).
 
 **`onenote_find_pages(query, notebookId?, sectionId?, startDate?, endDate?, dateField="modified", limit=0, version?)`**
-→ ranked hits (exact title first) `{id, title, lastModified, sectionId, sectionName, notebookId, notebookName}`.
+→ ranked hits (exact title first) `{id, title, lastModified, sectionId, sectionName, notebookId, notebookName, sectionGroupPath?}` (`sectionGroupPath` only when the section sits inside a section group).
+
+**`onenote_find_nodes(query, types="notebook,sectionGroup,section", startNodeId?, limit=20, version?)`** → `{totalMatches, truncated, hits:[{type, id, name, path}]}`; name search (case- and accent-insensitive substring, exact → prefix → substring) over notebooks / section groups / sections with the full `path`; recycle-bin groups skipped; names matched as stored. Pages are NOT searched (use `find_pages`).
 
 **`onenote_list_pages(sectionId, limit=100, offset=0)`** → `{id, title, level, lastModified}`.
 
-**`onenote_list_hierarchy(depth=2, startNodeId?)`** → `{type, id, name, children?}`, names+ids only.
+**`onenote_list_hierarchy(depth=2, startNodeId?)`** → `{type, id, name, children?, level?}`, names+ids only; `level` appears only on sub-pages (pageLevel > 1).
 Depth counts levels **below** the start node; **every nesting level counts, section groups
 included**; unknown `startNodeId` → empty. With startNodeId the full subtree (`HsPages`) is
 fetched, then cut by depth.
@@ -158,26 +169,29 @@ fetched, then cut by depth.
   `feature/structured-read`, not merged, not released.
 - Live-QA issues D1–D10 (round 4): D3, D4, D5, D8, D9, D10 fixed and verified live;
   D1 resolved via tool descriptions (instructions field ignored by Claude Desktop — client
-  limitation); D2 closed by design; D6 description-only; **D7 fixed in `748c970`
-  (unit-tested) — live re-test pending.**
+  limitation); D2 closed by design; D6 description-only; D7 fixed in `748c970`, **verified live**
+  (group depth 1/2/3 = 7/111/160 nodes, matching raw XML).
 
-**Round-5 additions (D11/D12/D13/D15, all additive, defaults unchanged; unit-tested, live re-test pending):**
-`get_page_structured(collapseInk=false)` folds ink-only outlines into one aggregate ink item (D11);
-page with no content gets `"empty":true` (D15); ink hint now says to check `pageCount` and use `pages="all"` (D13);
-`render_page(includeImage=false)` additionally returns inline image content, max 4 images / 3 MB (D12; the tool now returns
-`CallToolResult`, text block identical to before). D14 closed by design: the "^J" in a section name is literal stored data (raw XML + file path), not an encoded newline; only real control chars are replaced in compact output. `list_hierarchy` page nodes carry `level` for sub-pages. Round 6: new tool `onenote_find_nodes` (name search over notebooks/groups/sections, full `path`, `truncated`); `find_pages` hits add `sectionGroupPath`; `render_page` `pages` accepts open ranges (`"2-"`) and now THROWS on invalid input (previously garbage silently meant "all"). Local QA loop: `scripts/Install-Build.ps1`, `scripts/qa/live_qa.py`
-(see `docs/local-dev-setup.md`). The cloud session can cross-build win-x64 (`EnableWindowsTargeting=true`); a local
-Claude Code session on the PC installs the zip and runs the QA.
+**Round 5–6 (D11–D15 + `find_nodes`) — all additive; verified live on build `69dc3b6` (30 QA checks, 0 FAIL;
+Claude Desktop smoke test 7/7):**
+- D11 `collapseInk`; D12 `includeImage` (inline image content); D13 ink hint mentions `pageCount`/`pages="all"`;
+  D15 `"empty":true`.
+- D14 closed by design: the `^J` in the section name "Atracciones^J paseos y otros" (notebook Projekt Wien) is literal
+  stored data (raw XML and file path contain it), not an encoded newline; compact output replaces only real control chars.
+- `list_hierarchy` page nodes carry `level` for sub-pages; new tool `onenote_find_nodes`; `find_pages` `sectionGroupPath`;
+  `render_page` `pages` open ranges and strict validation (previously garbage silently meant "all").
+- Status: PR #2 merged into `main` (`c479f19`). **GitHub release v1.2.0 is created by the owner** (cloud sessions get 403).
+  Still not verified: inline images displayed in a cloud-linked claude.ai session; the COM integration test suite on this build.
 
 ## 8. Backlog / open items (ask before starting any)
 
-1. Live re-test of D7 (prompt the owner; see §9).
+1. Check that inline images (`includeImage`) display in a cloud-linked claude.ai session.
 2. Optional `ONENOTE_MCP_TRACE=1` flag: write each tool call + result summary as JSONL to
    disk so live QA returns machine logs instead of prose.
 3. Optionally spread a compact ROUTING note into more high-traffic descriptions.
 4. Q4: table merged-cell spans / header rows — COM XML does not expose spans; verify on a
    real page before promising anything.
-5. PR `feature/structured-read` → fork `main`, then release (v1.2.0) — only when asked.
+5. Release v1.2.0 (owner creates it; PR #2 is merged). Later releases: same.
 6. **A5** compact write path (gated, schema proposal first — see §2.4).
 
 ## 9. QA workflow with the owner
