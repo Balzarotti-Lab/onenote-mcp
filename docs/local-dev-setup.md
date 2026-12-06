@@ -25,6 +25,7 @@ Live QA is read-only; the harness runs on the same machine as the exe, so render
 directly checkable (this sidesteps D12 for testing; D12 itself is still open for remote clients).
 
 ## Notes
+- Hands-off loop: cloud runs `scripts/publish-build.sh --wait` (cross-builds win-x64, publishes prerelease `qa-latest`); desktop runs `pwsh scripts\Pull-And-QA.ps1 -Watch` (needs `gh auth login`), which deploys, runs live QA and writes the report into the release notes for the cloud to read.
 - Release v1.1.0 only contains Stage 1 (`main`). The feature-branch build must be published locally.
 - Scenarios cover D7 (vs. raw-XML ground truth), D14, D11/D13 metrics, D15, routing smoke.
   D11/D12/D13/D15 are open issues -- the QA reports them as INFO/WARN, not fixed yet.
