@@ -47,6 +47,7 @@ public class ServerScaffoldTests
                 "onenote_export_pdf",
                 "onenote_extract_page_files",
                 "onenote_find_meta",
+                "onenote_find_nodes",
                 "onenote_find_pages",
                 "onenote_find_pages_by_date",
                 "onenote_get_binary_page_content",

@@ -16,15 +16,14 @@ public static class ServerInstructions
         "onenote_render_page only if it is ink or you need exact layout → onenote_get_binary_page_content only to view a " +
         "specific image. find_pages already returns each hit's sectionId, so you rarely need a separate hierarchy call.\n\n" +
 
-        "This server exposes Microsoft OneNote (Windows desktop, via COM) to agents. On reading/navigation " +
+        "Microsoft OneNote (Windows desktop, COM) for agents. On reading/navigation " +
         "tools `version` is optional — auto-detected; pass it only to target a specific version.\n\n" +
 
-        "Getting started: call onenote_ping to confirm the server is up and see which OneNote is detected. " +
+        "Getting started: call onenote_ping to confirm the server is up. " +
         "Map structure cheaply with onenote_list_notebooks, then onenote_list_hierarchy (depth 1-3, names + ids) " +
         "or onenote_list_pages (one section). To find a page use onenote_find_pages: it searches ALL open " +
         "notebooks and can return unrelated hits, so pass notebookId/sectionId to scope it or limit to cap hits. " +
-        "Exact-title matches rank first. For date windows use " +
-        "onenote_find_pages_by_date.\n\n" +
+        "For date windows use onenote_find_pages_by_date. To find a notebook, section group or section by NAME use onenote_find_nodes.\n\n" +
 
         "Reading a page: use onenote_get_page_structured, NOT onenote_get_page. It returns compact JSON about " +
         "10x smaller and by default omits empty paragraphs/rows, author/timestamps, and OCR. Table cells are strings " +

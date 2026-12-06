@@ -5,7 +5,7 @@ Microsoft OneNote (desktop) to MCP clients such as Claude Code. It drives OneNot
 through the **early-bound** OneNote COM automation API on Windows, so the OneNote
 desktop app must be installed and able to run.
 
-> **Status:** tool surface complete — 42 tools covering diagnostics/health, hierarchy
+> **Status:** tool surface complete — 43 tools covering diagnostics/health, hierarchy
 > discovery & lean navigation, page read (raw XML **and** compact structured JSON),
 > single-call page/ink **rendering to image**, image fetch with downscale, file
 > extraction, notebook/section/page CRUD, and PDF/`.one`/`.onepkg` export plus format
@@ -305,6 +305,7 @@ failures are **returned** in the tool result as human-readable text (see
 | --- | --- | --- |
 | `onenote_list_notebooks` | *(none)* | Compact JSON of open notebooks: `id`, `name`, `path`, flags. |
 | `onenote_list_pages` | `sectionId`, `limit?`, `offset?` | Compact JSON `[{id,title,level,lastModified}]` for one section, with paging. |
+| `onenote_find_nodes` | `query`, `types?`, `startNodeId?`, `limit?` | Finds notebooks / section groups / sections by NAME (case- and accent-insensitive); hits carry the full `path` and an `id` to scope other tools. Pages: use `onenote_find_pages`. |
 | `onenote_list_hierarchy` | `depth?` (1–3), `startNodeId?` | Depth-limited tree (names + ids only) as compact JSON; much smaller than raw XML. Sub-pages carry `level`. |
 | `onenote_get_hierarchy` | `nodeId` (empty = root), `scope` (`notebooks`\|`sections`\|`pages`) | Raw OneNote hierarchy XML. |
 | `onenote_find_pages` | `query`, `notebookId?`, `sectionId?`, `startDate?`, `endDate?`, `dateField?` | Ranked hits (exact title first) with notebook **and** section names; scope to cut unrelated hits. |
@@ -322,7 +323,7 @@ failures are **returned** in the tool result as human-readable text (see
 
 | Tool | Parameters | Returns |
 | --- | --- | --- |
-| `onenote_render_page` | `pageId`, `dpi?`, `maxWidth?`, `maxHeight?`, `format?`, `quality?`, `pages?`, `cropToInk?`, `outputDir?`, `includeImage?` | Publishes the page to PDF, rasterizes to bounded PNG/JPEG, writes one file per page, returns `[{path,bytes,width,height,page,pageCount}]`; `includeImage=true` also returns the image(s) inline (max 4 / 3 MB) for clients that cannot open the path. The **only** way to read ink. Slow — do not loop. |
+| `onenote_render_page` | `pageId`, `dpi?`, `maxWidth?`, `maxHeight?`, `format?`, `quality?`, `pages?` (e.g. `"2-"` = page 2 to the end), `cropToInk?`, `outputDir?`, `includeImage?` | Publishes the page to PDF, rasterizes to bounded PNG/JPEG, writes one file per page, returns `[{path,bytes,width,height,page,pageCount}]`; `includeImage=true` also returns the image(s) inline (max 4 / 3 MB) for clients that cannot open the path. The **only** way to read ink. Slow — do not loop. |
 
 ### Extraction
 

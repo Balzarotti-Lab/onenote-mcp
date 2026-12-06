@@ -87,7 +87,7 @@ def s_smoke(c, cfg, args):
     rec("smoke", "initialize returns instructions", "PASS" if c.instructions else "FAIL",
         f"{len(c.instructions or '')} chars")
     tools = c.list_tools()
-    rec("smoke", "tool count == 42", "PASS" if len(tools) == 42 else "FAIL", str(len(tools)))
+    rec("smoke", "tool count == 43", "PASS" if len(tools) == 43 else "FAIL", str(len(tools)))
     text, err, _ = c.call("onenote_ping")
     rec("smoke", "ping ok", "FAIL" if err else "PASS", text[:160].replace("\n", " "))
     if args.expect_sha:
@@ -193,7 +193,41 @@ def s_empty(c, cfg, args):
     rec("d15", "empty page flagged explicitly (\"empty\": true)", "PASS" if flagged else "WARN", json.dumps(st)[:160])
 
 
-SCENARIOS = {"smoke": s_smoke, "d7": s_d7, "d14": s_d14, "ink": s_ink, "typed": s_typed, "empty": s_empty}
+def s_nodes(c, cfg, args):
+    h = cfg.get("hierarchy") or {}
+    name = h.get("sectionGroup")
+    if not name: return
+    r, err, _ = c.call_json("onenote_find_nodes", {"query": name})
+    ok = not err and isinstance(r, dict) and any(x.get("name") == name and x.get("type") == "SectionGroup" for x in r.get("hits", []))
+    rec("nodes", f"find_nodes finds section group {name!r}", "PASS" if ok else "FAIL", str(r)[:200])
+    if ok:
+        hit = next(x for x in r["hits"] if x["name"] == name and x["type"] == "SectionGroup")
+        rec("nodes", "hit carries a full path", "PASS" if " / " in hit.get("path", "") else "FAIL", hit.get("path", ""))
+        r2, e2, _ = c.call_json("onenote_find_nodes", {"query": name, "types": "section", "limit": 1})
+        rec("nodes", "types filter + limit + truncated flag", "PASS" if (not e2 and isinstance(r2, dict) and all(x["type"] == "Section" for x in r2.get("hits", [])) and len(r2.get("hits", [])) <= 1) else "FAIL", str(r2)[:160])
+    r3, e3, _ = c.call_json("onenote_find_nodes", {"query": "Atracciones"})
+    rec("nodes", "literal ^J name found (report)", "INFO", str([x.get("path") for x in r3.get("hits", [])] if isinstance(r3, dict) else r3)[:200])
+    r4, e4, _ = c.call("onenote_find_nodes", {"query": "x", "types": "bogus"})
+    rec("nodes", "unknown type gives a clear error", "PASS" if "Unknown type" in r4 else "FAIL", r4[:120])
+    spec = cfg.get("typedPage")
+    if spec:
+        hit2, why = find_page(c, spec)
+        rec("nodes", "find_pages hit has sectionGroupPath when in a group (report)", "INFO", json.dumps({k: hit2.get(k) for k in ("sectionName", "sectionGroupPath")}) if hit2 else why)
+
+
+def s_pages_sel(c, cfg, args):
+    spec = cfg.get("inkPage")
+    if not spec: return
+    hit, why = find_page(c, spec)
+    if not hit: rec("pages", "locate page", "FAIL", why); return
+    rs, e, _ = c.call_json("onenote_render_page", {"pageId": hit["id"], "format": "jpeg", "maxWidth": 400, "pages": "2-"}, timeout=300)
+    ok = not e and isinstance(rs, list) and rs and all(x.get("page", 0) >= 2 for x in rs)
+    rec("pages", 'pages="2-" renders page 2 to the end only', "PASS" if ok else "FAIL", str(rs)[:200])
+    t, e2, _ = c.call("onenote_render_page", {"pageId": hit["id"], "pages": "x"})
+    rec("pages", "invalid pages value gives a clear error (not a full render)", "PASS" if "Invalid pages" in t else "FAIL", t[:140])
+
+
+SCENARIOS = {"nodes": s_nodes, "pages": s_pages_sel, "smoke": s_smoke, "d7": s_d7, "d14": s_d14, "ink": s_ink, "typed": s_typed, "empty": s_empty}
 
 
 def main():

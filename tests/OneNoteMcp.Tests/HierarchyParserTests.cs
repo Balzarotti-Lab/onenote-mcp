@@ -472,4 +472,69 @@ public sealed class HierarchyParserTests
         Assert.Null(sec.Children!.Single(p => p.Name == "Top").Level);   // top-level page: no level key
         Assert.Equal(2, sec.Children!.Single(p => p.Name == "Sub").Level);
     }
+
+    // ── FindNodes / sectionGroupPath ─────────────────────────────────────────────
+
+    private const string NodesXml =
+        "<one:Notebooks xmlns:one=\"http://schemas.microsoft.com/office/onenote/2013/onenote\">" +
+        "<one:Notebook ID=\"{N1}\" name=\"Francisco @ VBC\">" +
+          "<one:SectionGroup ID=\"{G1}\" name=\"Funding\">" +
+            "<one:Section ID=\"{S1}\" name=\"ERC-CoG-2027\"><one:Page ID=\"{P1}\" name=\"Ideas\"/></one:Section>" +
+            "<one:SectionGroup ID=\"{G2}\" name=\"arxiv\"><one:Section ID=\"{S2}\" name=\"Atracciones^J paseos\"/></one:SectionGroup>" +
+          "</one:SectionGroup>" +
+          "<one:Section ID=\"{S3}\" name=\"Funding notes\"/>" +
+          "<one:SectionGroup ID=\"{BIN}\" name=\"Funding bin\" isRecycleBin=\"true\"><one:Section ID=\"{S4}\" name=\"Funding old\"/></one:SectionGroup>" +
+        "</one:Notebook>" +
+        "<one:Notebook ID=\"{N2}\" name=\"Alba @ BL\"><one:Section ID=\"{S5}\" name=\"Funding\"/></one:Notebook>" +
+        "</one:Notebooks>";
+
+    private static readonly string[] AllKinds = { "Notebook", "SectionGroup", "Section" };
+
+    [Fact]
+    public void FindNodes_ExactFirst_WithFullPath_SkipsRecycleBin()
+    {
+        var r = HierarchyParser.FindNodes(NodesXml, "funding", AllKinds, null, 20);
+        Assert.Equal(3, r.TotalMatches);                       // Funding (group), Funding (section in Alba), Funding notes
+        Assert.False(r.Truncated);
+        Assert.All(r.Hits.Take(2), h => Assert.Equal("Funding", h.Name));   // exact names rank first
+        Assert.Contains(r.Hits, h => h.Path == "Francisco @ VBC / Funding" && h.Type == "SectionGroup");
+        Assert.Contains(r.Hits, h => h.Path == "Alba @ BL / Funding" && h.Type == "Section");
+        Assert.DoesNotContain(r.Hits, h => h.Name.Contains("old") || h.Name.Contains("bin"));
+    }
+
+    [Fact]
+    public void FindNodes_IsAccentAndCaseInsensitive_AndKeepsLiteralCaretJ()
+    {
+        var r = HierarchyParser.FindNodes(NodesXml, "ATRÁCCIONES", AllKinds, null, 20);
+        var hit = Assert.Single(r.Hits);
+        Assert.Equal("Atracciones^J paseos", hit.Name);
+        Assert.Equal("Francisco @ VBC / Funding / arxiv / Atracciones^J paseos", hit.Path);
+    }
+
+    [Fact]
+    public void FindNodes_TypesLimitAndScope()
+    {
+        Assert.All(HierarchyParser.FindNodes(NodesXml, "funding", new[] { "Section" }, null, 20).Hits,
+            h => Assert.Equal("Section", h.Type));
+
+        var limited = HierarchyParser.FindNodes(NodesXml, "funding", AllKinds, null, 1);
+        Assert.Single(limited.Hits);
+        Assert.True(limited.Truncated);
+        Assert.Equal(3, limited.TotalMatches);
+
+        var scoped = HierarchyParser.FindNodes(NodesXml, "funding", AllKinds, "{N2}", 20);
+        Assert.Equal("Alba @ BL / Funding", Assert.Single(scoped.Hits).Path);
+
+        Assert.Empty(HierarchyParser.FindNodes(NodesXml, "funding", AllKinds, "{NOPE}", 20).Hits);
+        Assert.Empty(HierarchyParser.FindNodes(NodesXml, "  ", AllKinds, null, 20).Hits);
+    }
+
+    [Fact]
+    public void ParsePageHits_ReportsSectionGroupPath_OnlyWhenInsideAGroup()
+    {
+        var hits = HierarchyParser.ParsePageHits(NodesXml, "Ideas", null, null, null, null, false, 0);
+        var hit = Assert.Single(hits);
+        Assert.Equal("Funding", hit.SectionGroupPath);
+        Assert.Equal("ERC-CoG-2027", hit.SectionName);
+    }
 }

@@ -46,11 +46,24 @@ public sealed class RenderToolsTests
         Assert.Equal(new[] { 1, 2, 3, 7 }, RenderTools.ParsePageSelection("1,2-3,7")!.ToArray());
     }
 
-    [Fact]
-    public void ParsePageSelection_IgnoresNonPositiveAndGarbage()
+    [Theory]
+    [InlineData("0,-2,x")]
+    [InlineData("x")]
+    [InlineData("0")]
+    [InlineData("1,abc")]
+    [InlineData("a-3")]
+    [InlineData("2-x")]
+    public void ParsePageSelection_Invalid_ThrowsInsteadOfMeaningAll(string input)
     {
-        // 0 and negative pages are dropped; "x" is ignored. Nothing valid -> null (all).
-        Assert.Null(RenderTools.ParsePageSelection("0,-2,x"));
+        // Previously garbage silently meant "all pages" (an unintended full render).
+        Assert.Throws<ArgumentException>(() => RenderTools.ParsePageSelection(input, 5));
+    }
+
+    [Fact]
+    public void ParsePageSelection_OpenRange_RunsToTotalPages()
+    {
+        Assert.Equal(new[] { 2, 3, 4 }, RenderTools.ParsePageSelection("2-", 4)!.ToArray());
+        Assert.Equal(new[] { 1, 4, 5 }, RenderTools.ParsePageSelection("1,4-", 5)!.ToArray());
     }
 
     [Fact]

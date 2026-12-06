@@ -29,7 +29,14 @@ public sealed record HierarchyNode(
 public sealed record PageHit(
     string Id, string Title, string LastModified,
     string SectionId, string SectionName,
-    string NotebookId, string NotebookName);
+    string NotebookId, string NotebookName,
+    string? SectionGroupPath = null);
+
+/// <summary>A notebook / section group / section found by name; <see cref="Path"/> is the full chain from the notebook.</summary>
+public sealed record NodeHit(string Type, string Id, string Name, string Path);
+
+/// <summary>Result of a name search over containers: total matches, whether the limit hid some, and the hits.</summary>
+public sealed record NodeSearchResult(int TotalMatches, bool Truncated, IReadOnlyList<NodeHit> Hits);
 
 /// <summary>
 /// Pure XML parsing of OneNote hierarchy documents. Matches by element/attribute
@@ -187,7 +194,8 @@ public static class HierarchyParser
                         SectionId: section is null ? "" : Attr(section, "ID"),
                         SectionName: section is null ? "" : CleanName(Attr(section, "name")),
                         NotebookId: notebook is null ? "" : Attr(notebook, "ID"),
-                        NotebookName: notebook is null ? "" : CleanName(Attr(notebook, "name"))),
+                        NotebookName: notebook is null ? "" : CleanName(Attr(notebook, "name")),
+                        SectionGroupPath: GroupPath(section, notebook)),
                     Date = ParseDateOrNull(Attr(p, dateAttr)),
                 };
             })
@@ -227,6 +235,70 @@ public static class HierarchyParser
                     : null));
         }
         return nodes;
+    }
+
+    /// <summary>Names of the section groups between a notebook and a section, joined " / "; null when the section sits directly in the notebook.</summary>
+    private static string? GroupPath(XElement? section, XElement? notebook)
+    {
+        if (section is null) return null;
+        var groups = section.Ancestors()
+            .TakeWhile(a => !ReferenceEquals(a, notebook))
+            .Where(a => a.Name.LocalName == "SectionGroup")
+            .Select(a => CleanName(Attr(a, "name")))
+            .Reverse()
+            .ToList();
+        return groups.Count == 0 ? null : string.Join(" / ", groups);
+    }
+
+    private static string FoldForSearch(string value)
+    {
+        var d = (value ?? "").Normalize(System.Text.NormalizationForm.FormD);
+        var sb = new System.Text.StringBuilder(d.Length);
+        foreach (var c in d)
+            if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark) sb.Append(c);
+        return sb.ToString().ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// Finds notebooks / section groups / sections whose NAME matches <paramref name="query"/> (case- and accent-insensitive
+    /// substring; exact first, then prefix, then substring). <paramref name="kinds"/> holds element names (Notebook,
+    /// SectionGroup, Section). When <paramref name="startNodeId"/> is set only descendants of that node are searched.
+    /// Recycle-bin groups are skipped. Names are matched as stored (a literal "^J" stays).
+    /// </summary>
+    public static NodeSearchResult FindNodes(
+        string hierarchyXml, string query, IReadOnlyCollection<string> kinds, string? startNodeId, int limit)
+    {
+        var root = XDocument.Parse(hierarchyXml).Root;
+        var q = FoldForSearch((query ?? "").Trim());
+        if (root is null || q.Length == 0) return new NodeSearchResult(0, false, Array.Empty<NodeHit>());
+
+        var found = new List<(int Rank, NodeHit Hit)>();
+        var scoped = string.IsNullOrEmpty(startNodeId);
+
+        void Walk(XElement parent, List<string> path, bool inScope)
+        {
+            foreach (var child in parent.Elements().Where(e => e.Name.LocalName is "Notebook" or "SectionGroup" or "Section"))
+            {
+                if (string.Equals(Attr(child, "isRecycleBin"), "true", StringComparison.OrdinalIgnoreCase)) continue;
+                var kind = child.Name.LocalName;
+                var name = CleanName(Attr(child, "name"));
+                var here = new List<string>(path) { name };
+                var childScope = inScope || string.Equals(Attr(child, "ID"), startNodeId, StringComparison.OrdinalIgnoreCase);
+                if (inScope && kinds.Contains(kind))
+                {
+                    var f = FoldForSearch(name);
+                    var rank = f == q ? 0 : f.StartsWith(q, StringComparison.Ordinal) ? 1 : f.Contains(q, StringComparison.Ordinal) ? 2 : 3;
+                    if (rank < 3)
+                        found.Add((rank, new NodeHit(kind, Attr(child, "ID"), name, string.Join(" / ", here))));
+                }
+                Walk(child, here, childScope);
+            }
+        }
+        Walk(root, new List<string>(), scoped);
+
+        var ordered = found.OrderBy(x => x.Rank).ThenBy(x => x.Hit.Path, StringComparer.OrdinalIgnoreCase).Select(x => x.Hit).ToList();
+        var take = limit > 0 ? ordered.Take(limit).ToList() : ordered;
+        return new NodeSearchResult(ordered.Count, take.Count < ordered.Count, take);
     }
 
     /// <summary>

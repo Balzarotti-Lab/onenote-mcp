@@ -33,7 +33,7 @@ public static class RenderTools
         "structured JSON) or you must see exact layout. Renders a page to image file(s) in ONE call: publishes it to PDF, " +
         "rasterizes to bounded PNG/JPEG, writes one file per page to a temp dir, and returns JSON " +
         "[{path,bytes,width,height,page,pageCount}] (no base64). pageCount is the total pages the page published to. " +
-        "By default renders ONLY page 1 (most notes are one page); pass pages=\"all\" or a range to get the rest. " +
+        "By default renders ONLY page 1 (most notes are one page); pass pages=\"all\", a range, or \"2-\" (page 2 to the end) to get the rest. " +
         "Slow (seconds per page) because it publishes — do not loop it. Size is bounded by maxWidth/maxHeight (aspect " +
         "preserved) or dpi. To view a page cheaply pass format=jpeg with maxWidth 500-800: measured ~40 KB vs ~146 KB " +
         "for a default PNG — maxWidth+jpeg is the real size lever. cropToInk=true trims uniform blank margins only (never " +
@@ -57,10 +57,11 @@ public static class RenderTools
         var inline = new List<(byte[] Bytes, string Mime)>();
         var text = ToolVersion.GuardedAuto(version, Capability.Publish, session =>
         {
+            ParsePageSelection(pages);   // fail fast on an invalid selection BEFORE the slow publish
             var pdfBytes = PublishToPdf(session, pageId);
 
             var totalPages = PageRasterizer.CountPages(pdfBytes);
-            var pageList = ParsePageSelection(pages);
+            var pageList = ParsePageSelection(pages, totalPages);
             // Always rasterize the FULL page. Cropping to ink is done afterwards in pixel
             // space (ImageProcessing.TrimToContent): OneNote ink coordinates (points, from
             // the page origin) do NOT map cleanly onto PDFium's crop box (PDF points, plus
@@ -147,8 +148,11 @@ public static class RenderTools
         }
     }
 
-    /// <summary>Parses a 1-based page selection ("1", "1-3", "1,3") to a list, or null for "all".</summary>
-    internal static IReadOnlyList<int>? ParsePageSelection(string? pages)
+    /// <summary>
+    /// Parses a 1-based page selection ("1", "1-3", "1,3", "2-" = page 2 to the end) to a sorted list, or null for "all".
+    /// Entries that are not valid selections raise an ArgumentException instead of silently meaning "all".
+    /// </summary>
+    internal static IReadOnlyList<int>? ParsePageSelection(string? pages, int totalPages = 10000)
     {
         if (string.IsNullOrWhiteSpace(pages) || pages.Trim().Equals("all", StringComparison.OrdinalIgnoreCase))
             return null;
@@ -159,18 +163,27 @@ public static class RenderTools
             var dash = part.IndexOf('-');
             if (dash > 0)
             {
-                if (int.TryParse(part[..dash], out var lo) && int.TryParse(part[(dash + 1)..], out var hi))
-                    for (var i = Math.Min(lo, hi); i <= Math.Max(lo, hi); i++)
-                        if (i >= 1) result.Add(i);
+                var hiText = part[(dash + 1)..];
+                if (!int.TryParse(part[..dash], out var lo)) throw BadPages(pages);
+                var hi = hiText.Length == 0 ? Math.Max(lo, totalPages) : (int.TryParse(hiText, out var h) ? h : throw BadPages(pages));
+                for (var i = Math.Min(lo, hi); i <= Math.Max(lo, hi); i++)
+                    if (i >= 1) result.Add(i);
             }
             else if (int.TryParse(part, out var n) && n >= 1)
             {
                 result.Add(n);
             }
+            else
+            {
+                throw BadPages(pages);
+            }
         }
 
-        return result.Count > 0 ? result.ToList() : null;
+        return result.Count > 0 ? result.ToList() : throw BadPages(pages);
     }
+
+    private static ArgumentException BadPages(string pages) =>
+        new($"Invalid pages value '{pages}'. Use \"1\", \"1-3\", \"1,3\", \"2-\" (page 2 to the end) or \"all\".", "pages");
 
     /// <summary>Publish refuses to overwrite, so remove any stale target beforehand.</summary>
     private static void DeleteIfExists(string path)

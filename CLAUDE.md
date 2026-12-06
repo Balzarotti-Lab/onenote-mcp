@@ -103,7 +103,7 @@ model, so **tool descriptions are the reliable channel**. Claude also lists some
 - Every description states **what it returns, size/cost, and when to prefer it or a
   cheaper tool**, and names the usual next tool.
 - README "For agents" section mirrors the guidance. If you rename/add a tool, update
-  `ServerScaffoldTests` (expects **42** tools), instructions, README.
+  `ServerScaffoldTests` (expects **43** tools), instructions, README.
 
 Canonical read path:
 `find_pages` → `get_page_structured` → (ink hint or exact layout) `render_page`
@@ -165,7 +165,7 @@ fetched, then cut by depth.
 `get_page_structured(collapseInk=false)` folds ink-only outlines into one aggregate ink item (D11);
 page with no content gets `"empty":true` (D15); ink hint now says to check `pageCount` and use `pages="all"` (D13);
 `render_page(includeImage=false)` additionally returns inline image content, max 4 images / 3 MB (D12; the tool now returns
-`CallToolResult`, text block identical to before). D14 closed by design: the "^J" in a section name is literal stored data (raw XML + file path), not an encoded newline; only real control chars are replaced in compact output. `list_hierarchy` page nodes carry `level` for sub-pages. Local QA loop: `scripts/Install-Build.ps1`, `scripts/qa/live_qa.py`
+`CallToolResult`, text block identical to before). D14 closed by design: the "^J" in a section name is literal stored data (raw XML + file path), not an encoded newline; only real control chars are replaced in compact output. `list_hierarchy` page nodes carry `level` for sub-pages. Round 6: new tool `onenote_find_nodes` (name search over notebooks/groups/sections, full `path`, `truncated`); `find_pages` hits add `sectionGroupPath`; `render_page` `pages` accepts open ranges (`"2-"`) and now THROWS on invalid input (previously garbage silently meant "all"). Local QA loop: `scripts/Install-Build.ps1`, `scripts/qa/live_qa.py`
 (see `docs/local-dev-setup.md`). The cloud session can cross-build win-x64 (`EnableWindowsTargeting=true`); a local
 Claude Code session on the PC installs the zip and runs the QA.
 

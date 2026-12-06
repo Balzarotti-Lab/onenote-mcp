@@ -109,7 +109,8 @@ public static class HierarchyTools
     [Description(
         "ROUTING: start here to locate a page, THEN read it with onenote_get_page_structured (then onenote_render_page for ink). " +
         "Searches OneNote for pages by title/content and returns compact JSON hits with notebook AND section names " +
-        "(so same-titled pages are distinguishable) plus each hit's sectionId — so you rarely need a separate hierarchy call. " +
+        "(plus sectionGroupPath when the section is inside a group, so same-titled pages are distinguishable) and each hit's sectionId — " +
+        "so you rarely need a separate hierarchy call. For common titles, first get a sectionId with onenote_find_nodes and scope with it. " +
         "Searches ALL open notebooks by default and can return unrelated hits — pass notebookId or sectionId to scope it, " +
         "or limit to cap the number of hits. Exact-title matches are ranked first. Optional startDate/endDate filter by " +
         "modified (or created) date. version is optional (auto-detected).")]
@@ -152,6 +153,42 @@ public static class HierarchyTools
             var xml = s.FindPages(query, OneNoteXmlSchema.Xs2013, startNode);
             return JsonSerializer.Serialize(HierarchyParser.ParsePageHits(
                 xml, query, notebookId, sectionId, start, end, useCreated, limit), NavJson);
+        });
+
+    [McpServerTool(Name = "onenote_find_nodes")]
+    [Description(
+        "Finds notebooks, section groups and SECTIONS by NAME (not pages — use onenote_find_pages for pages). " +
+        "Case- and accent-insensitive substring match; exact names rank first. Returns compact JSON " +
+        "{totalMatches, truncated, hits:[{type,id,name,path}]} where path is the full chain (e.g. \"Notebook / Group / Section\") " +
+        "so same-named sections in different places are distinguishable. Cheap (names only, no pages). " +
+        "Use a returned id to scope other tools: sectionId/notebookId for onenote_find_pages, sectionId for onenote_list_pages, " +
+        "startNodeId for onenote_list_hierarchy. If truncated is true, narrow the query or raise limit. version is optional (auto-detected).")]
+    public static string FindNodes(
+        [Description("Name text to look for (substring).")] string query,
+        [Description("OneNote version token. Optional; auto-detected when omitted.")] string? version = null,
+        [Description("Comma-separated kinds to search: notebook, sectionGroup, section. Default: all three.")] string? types = null,
+        [Description("Optional object ID of a notebook or section group; only nodes inside it are searched.")] string? startNodeId = null,
+        [Description("Max hits to return (best-first). Default 20; 0 or less means no limit.")] int limit = 20) =>
+        ToolVersion.GuardedAuto(version, Capability.GetHierarchy, s =>
+        {
+            if (string.IsNullOrWhiteSpace(query))
+                throw new ArgumentException("query must not be empty.", nameof(query));
+            var kinds = new HashSet<string>();
+            foreach (var t in (types ?? "notebook,sectionGroup,section")
+                         .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            {
+                kinds.Add(t.ToLowerInvariant() switch
+                {
+                    "notebook" => "Notebook",
+                    "sectiongroup" => "SectionGroup",
+                    "section" => "Section",
+                    _ => throw new ArgumentException(
+                        $"Unknown type '{t}'. Use notebook, sectionGroup, section (comma-separated).", nameof(types)),
+                });
+            }
+            var xml = s.GetHierarchy("", OneNoteScope.HsSections, OneNoteXmlSchema.Xs2013);
+            return JsonSerializer.Serialize(
+                HierarchyParser.FindNodes(xml, query, kinds, startNodeId, limit), NavJson);
         });
 
     [McpServerTool(Name = "onenote_find_pages_by_date")]
