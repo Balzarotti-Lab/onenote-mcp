@@ -31,6 +31,7 @@ public class ServerScaffoldTests
         Assert.Equal(
             new[]
             {
+                "onenote_append_to_table_cell",
                 "onenote_close_notebook",
                 "onenote_convert_section",
                 "onenote_create_notebook",

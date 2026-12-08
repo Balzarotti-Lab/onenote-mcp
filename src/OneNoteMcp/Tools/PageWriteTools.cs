@@ -68,6 +68,46 @@ public static class PageWriteTools
             return "{\"updated\":true}";
         });
 
+    [McpServerTool(Name = "onenote_append_to_table_cell")]
+    [Description(
+        "Appends text as new paragraph(s) at the end of ONE table cell, editing only that cell on the server (you send just the new text; " +
+        "nothing else on the page is rewritten). Finds the row whose first cell starts with rowLabel (case-insensitive; rows with an empty first cell are " +
+        "continuation rows and are never matched) and the column whose first-row header equals columnHeader. Newlines in text become separate paragraphs; an empty cell " +
+        "is filled without a blank first line. Fails WITHOUT writing if there is no table, or the row/column is missing or matches more than once. " +
+        "Returns {pageId, table, row, column, cell:[lines of the cell after the edit, nested lines indented]}. Prefer this over onenote_update_page for adding a line to a table. version is required.")]
+    public static string AppendToTableCell(
+        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
+        [Description("OneNote object ID of the page holding the table.")] string pageId,
+        [Description("Text the row's first cell must start with, e.g. \"2026-12-07\". Must match exactly one row.")] string rowLabel,
+        [Description("Header text of the target column (first row of the table), e.g. \"To do\". Must match exactly one column.")] string columnHeader,
+        [Description("Text to append. Newlines create separate paragraphs.")] string text) =>
+        ToolVersion.Guarded(version, Capability.UpdatePageContent, s =>
+        {
+            var before = s.GetPageContent(pageId, PageInfoMapper.MapDetail("basic"), OneNoteXmlSchema.Xs2013);
+            // Throws CellAppendException (surfaced as the tool result) before any write.
+            var plan = TableCellEditor.Plan(before, rowLabel, columnHeader, text);
+
+            var beforeCells = TableCellEditor.AllCellTexts(before);
+            s.UpdatePageContent(plan.UpdateXml, OneNoteXmlSchema.Xs2013);
+
+            var after = s.GetPageContent(pageId, PageInfoMapper.MapDetail("basic"), OneNoteXmlSchema.Xs2013);
+            var afterCells = TableCellEditor.AllCellTexts(after);
+            var cell = TableCellEditor.FindCell(after, plan.TableIndex, plan.RowIndex, plan.ColumnIndex);
+            var changed = beforeCells.Count == afterCells.Count
+                ? Enumerable.Range(0, beforeCells.Count).Count(i => beforeCells[i] != afterCells[i])
+                : -1;
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                pageId,
+                table = plan.TableIndex,
+                row = plan.RowIndex,
+                column = plan.ColumnIndex,
+                cell = cell == null ? new List<string>() : TableCellEditor.CellLines(cell),
+                cellsChanged = changed,
+                warning = changed == 1 ? null : "Expected exactly 1 changed cell; compare with the page before relying on this edit."
+            }, CompactPageParser.SerializerOptions);
+        });
+
     [McpServerTool(Name = "onenote_delete_page")]
     [Description("Deletes a OneNote page by its object ID.")]
     public static string DeletePage(
