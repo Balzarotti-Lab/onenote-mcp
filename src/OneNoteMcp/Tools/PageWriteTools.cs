@@ -108,6 +108,66 @@ public static class PageWriteTools
             }, CompactPageParser.SerializerOptions);
         });
 
+    [McpServerTool(Name = "onenote_move_page")]
+    [Description(
+        "Moves a page (with its subpages) into another section, in any section group or notebook, using OneNote's native move: the page content (text, tables, tags, images, ink, attachments) is not copied, " +
+        "and nothing is deleted. The page gets a NEW page ID (the old one stops working); the moved pages are appended at the end of the target section. Subpages: if the page has subpages (the pages directly below it with a deeper level) " +
+        "they are moved along with it, in order, keeping their levels, never left behind; moving a subpage moves only that page and its own subpages. " +
+        "Returns {oldPageId, pageId, title, level, sectionId, sectionPath, subpages:[{pageId,title,level}]} and fails with an error (page left where it was) if the target is not a section, is the page's current section, or the result cannot be confirmed. " +
+        "Find the target with onenote_find_nodes. version is required.")]
+    public static string MovePage(
+        [Description("OneNote version token: 2007, 2010, 2013, 2016, an Office major (12/14/16), or a CLSID.")] string version,
+        [Description("OneNote object ID of the page to move.")] string pageId,
+        [Description("OneNote object ID of the destination section (from onenote_find_nodes or onenote_list_hierarchy).")] string targetSectionId) =>
+        ToolVersion.Guarded(version, Capability.UpdateHierarchy, (s, major) =>
+        {
+            var schema = major == 12 ? OneNoteXmlSchema.Xs2007 : OneNoteXmlSchema.Xs2013;
+            var ns = major == 12 ? Ns2007 : Ns2013;
+
+            var targetSelf = XDocument.Parse(s.GetHierarchy(targetSectionId, OneNoteScope.HsSelf, schema)).Root!;
+            if (targetSelf.Name.LocalName != "Section")
+                throw new InvalidOperationException($"targetSectionId is a {targetSelf.Name.LocalName}, not a Section. Nothing was moved.");
+            var sourceSectionId = s.GetHierarchyParent(pageId);
+            if (string.Equals(sourceSectionId, targetSectionId, StringComparison.Ordinal))
+                throw new InvalidOperationException("The page is already in that section. Nothing was moved.");
+
+            var sourcePages = PageMovePlanner.ParseSectionPages(s.GetHierarchy(sourceSectionId, OneNoteScope.HsPages, schema));
+            var group = PageMovePlanner.PageWithSubpages(sourcePages, pageId);
+            var targetBefore = PageMovePlanner.ParseSectionPages(s.GetHierarchy(targetSectionId, OneNoteScope.HsPages, schema));
+
+            s.UpdateHierarchy(PageMovePlanner.BuildMoveXml(ns, targetSectionId, group), schema);
+
+            var targetAfter = PageMovePlanner.ParseSectionPages(s.GetHierarchy(targetSectionId, OneNoteScope.HsPages, schema));
+            var tail = PageMovePlanner.FindMovedTail(targetAfter, group);
+            if (targetAfter.Count != targetBefore.Count + group.Count || tail == null)
+                throw new InvalidOperationException(
+                    $"OneNote accepted the move but the target section does not show the expected {group.Count} page(s) at its end (before {targetBefore.Count}, after {targetAfter.Count}). " +
+                    "Check both sections in OneNote before retrying; no page was deleted.");
+
+            // Full path: notebook / section groups / section.
+            var names = new List<string>();
+            var id = targetSectionId;
+            for (var i = 0; i < 12 && !string.IsNullOrEmpty(id); i++)
+            {
+                var self = XDocument.Parse(s.GetHierarchy(id, OneNoteScope.HsSelf, schema)).Root!;
+                names.Add(HierarchyParser.CleanName((string?)self.Attribute("name") ?? ""));
+                if (self.Name.LocalName == "Notebook") break;
+                try { id = s.GetHierarchyParent(id); } catch { break; }
+            }
+            names.Reverse();
+
+            return System.Text.Json.JsonSerializer.Serialize(new
+            {
+                oldPageId = pageId,
+                pageId = tail[0].Id,
+                title = tail[0].Title,
+                level = tail[0].Level,
+                sectionId = targetSectionId,
+                sectionPath = string.Join(" / ", names),
+                subpages = tail.Skip(1).Select(t => new { pageId = t.Id, title = t.Title, level = t.Level }).ToList(),
+            }, CompactPageParser.SerializerOptions);
+        });
+
     [McpServerTool(Name = "onenote_delete_page")]
     [Description("Deletes a OneNote page by its object ID.")]
     public static string DeletePage(

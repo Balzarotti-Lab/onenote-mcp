@@ -112,7 +112,7 @@ model, so **tool descriptions are the reliable channel**. Claude also lists some
 - Every description states **what it returns, size/cost, and when to prefer it or a
   cheaper tool**, and names the usual next tool.
 - README "For agents" section mirrors the guidance. If you rename/add a tool, update
-  `ServerScaffoldTests` (expects **43** tools), instructions, README.
+  `ServerScaffoldTests` (expects **45** tools), instructions, README.
 
 Canonical read path:
 `find_pages` → `get_page_structured` → (ink hint or exact layout) `render_page`
@@ -159,6 +159,10 @@ uniform blank margins (never drops content; small saving on ruled pages — by d
 Depth counts levels **below** the start node; **every nesting level counts, section groups
 included**; unknown `startNodeId` → empty. With startNodeId the full subtree (`HsPages`) is
 fetched, then cut by depth.
+
+**`onenote_move_page(version, pageId, targetSectionId)`** → native `UpdateHierarchy` move (verified on a throwaway notebook: same notebook, section group, other notebook; new page id, old id stops resolving). Moves the page plus its subpages (following deeper-level pages) in order keeping levels; appended at the end of the target; verifies the target shows the pages before returning; no delete involved. Returns `{oldPageId,pageId,title,level,sectionId,sectionPath,subpages}`.
+
+**`onenote_append_to_table_cell(version, pageId, rowLabel, columnHeader, text)`** → `Model/TableCellEditor` builds a minimal partial update (Outline→table OE→Row→Cell by objectID) that only adds paragraphs to one cell (fills a lone empty paragraph instead of leaving a blank line); throws before writing on no table / missing / ambiguous row or column; reads back and reports `cellsChanged`. `scripts/qa/write_qa.py` is the write-QA (throwaway notebooks only).
 
 **`onenote_ping`** → server version (`1.0.0+<sha>`) + detected OneNote. `onenote_diagnostics` → fuller health.
 

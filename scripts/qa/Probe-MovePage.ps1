@@ -14,7 +14,7 @@ function GH($id,$scope){ $x=''; $on.GetHierarchy($id,$scope,[ref]$x,$XS); return
 function Open-Node($path,$rel,$type){ $id=''; $on.OpenHierarchy($path,$rel,[ref]$id,$type); return $id }
 function NewPage($sec,$title,$body){
   $pg=''; $on.CreateNewPage($sec,[ref]$pg,0)
-  $xml = "<one:Page xmlns:one=`"$ns`" ID=`"$pg`">$body<one:Title><one:OE><one:T><![CDATA[$title]]></one:T></one:OE></one:Title></one:Page>"
+  $xml = "<one:Page xmlns:one=`"$ns`" ID=`"$pg`"><one:Title><one:OE><one:T><![CDATA[$title]]></one:T></one:OE></one:Title>$body</one:Page>"
   $on.UpdatePageContent($xml,[datetime]::MinValue,$XS)
   return $pg
 }
@@ -56,8 +56,7 @@ try {
     catch { Log "UpdateHierarchy THREW: $($_.Exception.Message)" }
     Log "after, source section: $((PagesIn $secSrc) -join ' ; ')"
     Log "after, target section: $((PagesIn $target) -join ' ; ')"
-    $stillThere = (GH $pg 0) 2>&1 | Out-String
-    Log "GetHierarchy(original id) -> $($stillThere.Substring(0,[Math]::Min(300,$stillThere.Length)))"
+    try { $null = GH $pg 0; Log "GetHierarchy(original id) still resolves" } catch { Log "GetHierarchy(original id) THREW (original id gone): $($_.Exception.Message)" }
   }
 
   # ---- Part 2: copy fidelity (what a fallback would have to do) ----

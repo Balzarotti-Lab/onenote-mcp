@@ -87,7 +87,7 @@ def s_smoke(c, cfg, args):
     rec("smoke", "initialize returns instructions", "PASS" if c.instructions else "FAIL",
         f"{len(c.instructions or '')} chars")
     tools = c.list_tools()
-    rec("smoke", "tool count == 43", "PASS" if len(tools) == 43 else "FAIL", str(len(tools)))
+    rec("smoke", "tool count == 45", "PASS" if len(tools) == 45 else "FAIL", str(len(tools)))
     text, err, _ = c.call("onenote_ping")
     rec("smoke", "ping ok", "FAIL" if err else "PASS", text[:160].replace("\n", " "))
     if args.expect_sha:
