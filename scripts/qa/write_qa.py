@@ -193,6 +193,8 @@ def main():
         lines = parsed.get("cell", [])
         rec("nested bullets kept, new paragraph last", lines[-1:] == ["after nested"] and any("sub 0a" in l for l in lines), str(lines))
         ok_o, d = other_cells_unchanged(a2, a3, ti3); rec("all other cells unchanged (nested)", ok_o, d)
+        qs = lambda x: sum(1 for e in ET.fromstring(x).iter() if local(e.tag) == "QuickStyleDef")
+        rec("no duplicate QuickStyleDef added by 3 appends", qs(before) == qs(a3), f"{qs(before)} -> {qs(a3)}")
         # 4 label with continuation row: appended to labelled row, continuation row cell untouched
         cont_before = [strip_volatile(x) for x in cells(a3)]
         # 5 failures leave page untouched
