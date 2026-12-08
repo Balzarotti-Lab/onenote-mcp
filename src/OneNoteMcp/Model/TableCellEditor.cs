@@ -161,8 +161,9 @@ public static class TableCellEditor
         string Wrap(XElement oe)
         {
             var root = new XElement(page.Name, new XAttribute("ID", (string?)page.Attribute("ID") ?? ""));
-            // Tags/styles used inside the resent table must be defined in the update too (else OneNote: 0x80042001 invalid XML).
-            foreach (var def in page.Elements().Where(e => e.Name.LocalName is "TagDef" or "QuickStyleDef")) root.Add(new XElement(def));
+            // Tags used inside the resent table must be defined in the update too (else OneNote: 0x80042001 invalid XML, verified live).
+            // QuickStyleDefs are deliberately NOT re-sent: re-sending them made OneNote append a duplicate definition on every edit.
+            foreach (var def in page.Elements().Where(e => e.Name.LocalName == "TagDef")) root.Add(new XElement(def));
             XElement cursor = root;
             foreach (var anc in chain)
             {
