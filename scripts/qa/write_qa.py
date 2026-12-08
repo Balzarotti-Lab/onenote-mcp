@@ -24,7 +24,7 @@ def local(t): return t.split("}")[-1]
 def strip_volatile(el):
     """Canonical string of an element minus volatile attrs, for before/after comparison."""
     def walk(e):
-        attrs = {k: v for k, v in e.attrib.items() if k not in ("lastModifiedTime", "lastModifiedBy", "lastModifiedByInitials", "creationTime", "author", "authorInitials")}
+        attrs = {k: v for k, v in e.attrib.items() if k not in ("objectID", "lastModifiedTime", "lastModifiedBy", "lastModifiedByInitials", "creationTime", "author", "authorInitials")}
         return (local(e.tag), tuple(sorted(attrs.items())), (e.text or "").strip(), tuple(walk(c) for c in e))
     return walk(el)
 

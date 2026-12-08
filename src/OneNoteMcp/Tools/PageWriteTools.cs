@@ -71,7 +71,7 @@ public static class PageWriteTools
     [McpServerTool(Name = "onenote_append_to_table_cell")]
     [Description(
         "Appends text as new paragraph(s) at the end of ONE table cell, editing only that cell on the server (you send just the new text; " +
-        "nothing else on the page is rewritten). Finds the row whose first cell starts with rowLabel (case-insensitive; rows with an empty first cell are " +
+        "the rest of the page is untouched; the table itself is re-sent with all its cells and ids). Tables containing images, attachments, ink or nested tables are refused. Finds the row whose first cell starts with rowLabel (case-insensitive; rows with an empty first cell are " +
         "continuation rows and are never matched) and the column whose first-row header equals columnHeader. Newlines in text become separate paragraphs; an empty cell " +
         "is filled without a blank first line. Fails WITHOUT writing if there is no table, or the row/column is missing or matches more than once. " +
         "Returns {pageId, table, row, column, cell:[lines of the cell after the edit, nested lines indented]}. Prefer this over onenote_update_page for adding a line to a table. version is required.")]
@@ -96,6 +96,17 @@ public static class PageWriteTools
             var changed = beforeCells.Count == afterCells.Count
                 ? Enumerable.Range(0, beforeCells.Count).Count(i => beforeCells[i] != afterCells[i])
                 : -1;
+            var restored = false;
+            if (changed != 1)
+            {
+                // Something other than the one target cell changed: put the original table back and say so.
+                s.UpdatePageContent(plan.RestoreXml, OneNoteXmlSchema.Xs2013);
+                var again = TableCellEditor.AllCellTexts(s.GetPageContent(pageId, PageInfoMapper.MapDetail("basic"), OneNoteXmlSchema.Xs2013));
+                restored = again.SequenceEqual(beforeCells);
+                throw new InvalidOperationException(
+                    $"The edit changed {changed} cells instead of 1 (cell count {beforeCells.Count} -> {afterCells.Count}). " +
+                    (restored ? "The original table was restored and verified." : "Restoring the original table could NOT be verified; check the page in OneNote (page history/undo)."));
+            }
             return System.Text.Json.JsonSerializer.Serialize(new
             {
                 pageId,
@@ -103,8 +114,7 @@ public static class PageWriteTools
                 row = plan.RowIndex,
                 column = plan.ColumnIndex,
                 cell = cell == null ? new List<string>() : TableCellEditor.CellLines(cell),
-                cellsChanged = changed,
-                warning = changed == 1 ? null : "Expected exactly 1 changed cell; compare with the page before relying on this edit."
+                cellsChanged = changed
             }, CompactPageParser.SerializerOptions);
         });
 

@@ -5,12 +5,12 @@ using System.Xml.Linq;
 namespace OneNoteMcp.Model;
 
 /// <summary>Result of planning a table-cell append: a minimal partial-page XML plus a description of the target.</summary>
-public sealed record CellAppendPlan(string UpdateXml, int TableIndex, int RowIndex, int ColumnIndex, string RowText, string ColumnHeader);
+public sealed record CellAppendPlan(string UpdateXml, int TableIndex, int RowIndex, int ColumnIndex, string RowText, string ColumnHeader, string RestoreXml);
 
 /// <summary>
 /// Pure, COM-free planner for "append text to one table cell". It never touches the rest of the page:
-/// it builds a PARTIAL page update (Outline → table OE → Row → Cell, matched by objectID) that only adds
-/// new paragraphs to one cell (or fills the cell's single empty paragraph). All failures throw
+/// it builds a PARTIAL page update that re-sends only the one table paragraph (every row and cell, all objectIDs kept) with new
+/// paragraphs added to one cell (or fills the cell's single empty paragraph). All failures throw
 /// <see cref="CellAppendException"/> before any write happens.
 /// </summary>
 public static class TableCellEditor
@@ -117,58 +117,62 @@ public static class TableCellEditor
         if (lines.Count == 0) throw new CellAppendException("text contains no visible characters.");
 
         var ns = cell.Name.Namespace;
-        var paras = CellParagraphs(cell);
-        var cellChildren = Kid(cell, "OEChildren") ?? throw new CellAppendException("Target cell has no OEChildren.");
-        var cellId = (string?)cell.Attribute("objectID");
-        var rowId = (string?)row.Attribute("objectID");
         var tableOe = table.Parent ?? throw new CellAppendException("Table has no parent paragraph.");
         var tableOeId = (string?)tableOe.Attribute("objectID");
-        if (cellId == null || rowId == null || tableOeId == null)
-            throw new CellAppendException("Page XML lacks objectIDs for the table/row/cell; cannot make a minimal edit (read the page with onenote_get_page detail=basic or higher).");
+        if (tableOeId == null)
+            throw new CellAppendException("Page XML lacks an objectID for the table; read the page with onenote_get_page detail=basic or higher.");
+        // OneNote treats a partial update of a table as a REPLACEMENT of the table's rows (verified live: sending one row deleted the rest),
+        // so the whole table is re-sent with every objectID. Content OneNote would need binary data to restore is refused.
+        var risky = table.Descendants().FirstOrDefault(e => e.Name.LocalName is "Image" or "InsertedFile" or "InkDrawing" or "MediaFile" or "Table" && e != table);
+        if (risky != null)
+            throw new CellAppendException($"The table contains a {risky.Name.LocalName} (image/attachment/ink/nested table), which this tool will not rewrite safely.");
 
-        // Ancestors from table OE up to the Page, each must carry an objectID except Page itself.
-        var chain = new List<XElement>();
-        for (var e = tableOe.Parent; e != null && e != page; e = e.Parent) chain.Add(e);
-        chain.Reverse();
+        // Work on clones of the table paragraph: one to modify, one to restore from if the result looks wrong.
+        var work = new XElement(tableOe);
+        var workTable = work.Descendants().First(e => e.Name.LocalName == "Table");
+        var workCell = Kids(Kids(workTable, "Row").ElementAt(rIdx), "Cell").ElementAt(cIdx);
+        var workChildren = Kid(workCell, "OEChildren") ?? throw new CellAppendException("Target cell has no OEChildren.");
+        var paras = CellParagraphs(cell);
 
         XElement NewOe(string line)
         {
             var oe = new XElement(ns + "OE");
-            var style = paras.Select(p => (string?)p.Attribute("style")).LastOrDefault(s => !string.IsNullOrEmpty(s));
+            var style = paras.Select(p => (string?)p.Attribute("style")).LastOrDefault(st => !string.IsNullOrEmpty(st));
             if (style != null) oe.SetAttributeValue("style", style);
             oe.Add(new XElement(ns + "T", new XCData(WebUtility.HtmlEncode(line))));
             return oe;
         }
 
         // Empty cell (all paragraphs blank, no nested content): fill the first blank paragraph, append the rest.
-        var onlyBlank = paras.Count > 0 && paras.All(p => OeText(p).Length == 0 && Kid(p, "OEChildren") == null && Kid(p, "Image") == null && Kid(p, "InsertedFile") == null && Kid(p, "InkDrawing") == null && Kid(p, "Table") == null);
-        var newCellChildren = new XElement(ns + "OEChildren");
+        var onlyBlank = paras.Count > 0 && paras.All(p => OeText(p).Length == 0 && Kid(p, "OEChildren") == null && Kid(p, "List") == null);
         var linesToAdd = lines.ToList();
-        if (onlyBlank && (string?)paras[0].Attribute("objectID") is string firstId)
+        if (onlyBlank)
         {
-            var fill = new XElement(ns + "OE", new XAttribute("objectID", firstId),
-                new XElement(ns + "T", new XCData(WebUtility.HtmlEncode(linesToAdd[0]))));
-            newCellChildren.Add(fill);
+            var first = Kids(workChildren, "OE").First();
+            foreach (var t in Kids(first, "T").ToList()) t.Remove();
+            first.AddFirst(new XElement(ns + "T", new XCData(WebUtility.HtmlEncode(linesToAdd[0]))));
             linesToAdd.RemoveAt(0);
         }
-        foreach (var l in linesToAdd) newCellChildren.Add(NewOe(l));
+        foreach (var l in linesToAdd) workChildren.Add(NewOe(l));
 
-        // Build the partial update from the Page down to the cell, copying only ids (no content).
-        XElement Shell(XElement src) => new(src.Name, src.Attribute("objectID") != null ? new XAttribute("objectID", (string)src.Attribute("objectID")!) : null!);
-        var root = new XElement(page.Name, new XAttribute("ID", (string?)page.Attribute("ID") ?? ""));
-        XElement cursor = root;
-        foreach (var anc in chain)
+        var chain = new List<XElement>();
+        for (var e = tableOe.Parent; e != null && e != page; e = e.Parent) chain.Add(e);
+        chain.Reverse();
+        string Wrap(XElement oe)
         {
-            var s = Shell(anc);
-            cursor.Add(s); cursor = s;
+            var root = new XElement(page.Name, new XAttribute("ID", (string?)page.Attribute("ID") ?? ""));
+            XElement cursor = root;
+            foreach (var anc in chain)
+            {
+                var sh = new XElement(anc.Name);
+                if (anc.Attribute("objectID") is { } id) sh.SetAttributeValue("objectID", id.Value);
+                cursor.Add(sh); cursor = sh;
+            }
+            cursor.Add(oe);
+            return root.ToString(SaveOptions.DisableFormatting);
         }
-        var tOe = Shell(tableOe); cursor.Add(tOe);
-        var tShell = new XElement(table.Name); tOe.Add(tShell);
-        var rShell = new XElement(row.Name, new XAttribute("objectID", rowId)); tShell.Add(rShell);
-        var cShell = new XElement(cell.Name, new XAttribute("objectID", cellId)); rShell.Add(cShell);
-        cShell.Add(newCellChildren);
 
-        return new CellAppendPlan(root.ToString(SaveOptions.DisableFormatting), tIdx + 1, rIdx + 1, cIdx + 1, Norm(CellText(row.Elements().First(x => x.Name.LocalName == "Cell"))), wantedCol);
+        return new CellAppendPlan(Wrap(work), tIdx + 1, rIdx + 1, cIdx + 1, Norm(CellText(Kids(row, "Cell").First())), wantedCol, Wrap(new XElement(tableOe)));
     }
 
     /// <summary>Finds a cell by (table index, row index, column index), all 1-based, in page XML.</summary>

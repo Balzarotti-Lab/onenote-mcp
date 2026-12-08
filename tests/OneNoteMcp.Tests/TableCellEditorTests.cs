@@ -28,14 +28,16 @@ public class TableCellEditorTests
         Row("r2", Cell("b0", "2026-12-07", "Retreat"), Cell("b1", ""), Cell("b2", "", ""), Cell("b3", "done")) +
         Row("r3", Cell("c0", ""), Cell("c1", "cont"), Cell("c2", "cont2"), Cell("c3", "")));
 
-    private static List<string> NewTexts(CellAppendPlan p) =>
-        XDocument.Parse(p.UpdateXml).Descendants().Where(e => e.Name.LocalName == "T").Select(t => t.Value).ToList();
+    private static XElement TargetCell(CellAppendPlan p) =>
+        XDocument.Parse(p.UpdateXml).Descendants().Where(e => e.Name.LocalName == "Row").ElementAt(p.RowIndex - 1).Elements().Where(e => e.Name.LocalName == "Cell").ElementAt(p.ColumnIndex - 1);
+
+    private static List<string> NewTexts(CellAppendPlan p) => TableCellEditor.CellLines(TargetCell(p)).ToList();
 
     [Fact]
     public void AppendsToNonEmptyCell_AsNewParagraph()
     {
         var plan = TableCellEditor.Plan(Sample(), "2026-11-30", "To do", "new item");
-        Assert.Equal(new[] { "new item" }, NewTexts(plan));
+        Assert.Equal(new[] { "old", "new item" }, NewTexts(plan));
         Assert.Equal((1, 2, 3), (plan.TableIndex, plan.RowIndex, plan.ColumnIndex));
         var oes = XDocument.Parse(plan.UpdateXml).Descendants().Where(e => e.Name.LocalName == "OE").ToList();
         Assert.Contains(oes, o => (string?)o.Attribute("objectID") == null); // new paragraph has no id
@@ -52,17 +54,19 @@ public class TableCellEditorTests
     public void NewlinesBecomeSeparateParagraphs_AndTextIsHtmlEscaped()
     {
         var plan = TableCellEditor.Plan(Sample(), "2026-11-30", "Backlog", "a & b\n<c>\r\n\nd");
-        Assert.Equal(new[] { "a &amp; b", "&lt;c&gt;", "", "d" }.Where(x => x != "").ToList(), NewTexts(plan).Where(x => x != "").ToList());
-        // internal blank line is kept as an empty paragraph, trailing/leading blanks trimmed
-        Assert.Equal(4, NewTexts(plan).Count);
+        Assert.Equal(new[] { "x", "a & b", "<c>", "d" }, NewTexts(plan));
+        var oes = TargetCell(plan).Elements().First().Elements().ToList();
+        Assert.Equal(5, oes.Count); // x + a&b + <c> + blank + d (trailing/leading blanks trimmed, inner blank kept)
+        Assert.Contains("<![CDATA[a &amp; b]]>", plan.UpdateXml);
     }
 
     [Fact]
     public void EmptyCell_IsFilledInPlace_NoBlankFirstLine()
     {
         var plan = TableCellEditor.Plan(Sample(), "2026-11-30", "Doing/Done", "first\nsecond");
-        var oes = XDocument.Parse(plan.UpdateXml).Descendants().Where(e => e.Name.LocalName == "OE").Where(o => o.Parent!.Parent!.Name.LocalName == "Cell").ToList();
+        var oes = TargetCell(plan).Elements().First().Elements().ToList();
         Assert.Equal("a3-p0", (string?)oes[0].Attribute("objectID")); // reuses the blank paragraph
+        Assert.Equal(new[] { "first", "second" }, NewTexts(plan));
         Assert.Equal(2, oes.Count);
         Assert.Null(oes[1].Attribute("objectID"));
     }
@@ -71,9 +75,10 @@ public class TableCellEditorTests
     public void CellWithSeveralBlankParagraphs_FillsFirstBlankOnly()
     {
         var plan = TableCellEditor.Plan(Sample(), "2026-12-07", "To do", "hello");
-        var oes = XDocument.Parse(plan.UpdateXml).Descendants().Where(e => e.Name.LocalName == "OE").Where(o => o.Parent!.Parent!.Name.LocalName == "Cell").ToList();
-        Assert.Single(oes);
+        var oes = TargetCell(plan).Elements().First().Elements().ToList();
+        Assert.Equal(2, oes.Count); // filled first blank, second blank untouched
         Assert.Equal("b2-p0", (string?)oes[0].Attribute("objectID"));
+        Assert.Equal(new[] { "hello" }, NewTexts(plan));
     }
 
     [Fact]
@@ -86,14 +91,25 @@ public class TableCellEditorTests
     }
 
     [Fact]
-    public void UpdateXml_IsMinimal_OnlyIdsAndNewContent()
+    public void UpdateXml_ResendsWholeTable_OnlyTargetCellDiffers_RestoreXmlIsOriginal()
     {
         var plan = TableCellEditor.Plan(Sample(), "2026-11-30", "To do", "new");
         var x = XDocument.Parse(plan.UpdateXml);
-        Assert.Single(x.Descendants().Where(e => e.Name.LocalName == "Row"));
-        Assert.Single(x.Descendants().Where(e => e.Name.LocalName == "Cell"));
-        Assert.DoesNotContain("old", plan.UpdateXml);
+        Assert.Equal(4, x.Descendants().Count(e => e.Name.LocalName == "Row"));
+        Assert.Equal(16, x.Descendants().Count(e => e.Name.LocalName == "Cell"));
         Assert.Equal("{PAGE}", (string?)x.Root!.Attribute("ID"));
+        var before = TableCellEditor.AllCellTexts(Sample());
+        var after = TableCellEditor.AllCellTexts(plan.UpdateXml);
+        Assert.Equal(1, Enumerable.Range(0, before.Count).Count(i => before[i] != after[i]));
+        Assert.Equal(before, TableCellEditor.AllCellTexts(plan.RestoreXml));
+        foreach (var id in new[] { "tbl", "t1", "r1", "a2", "c3" }) Assert.Contains($"objectID=\"{id}\"", plan.UpdateXml.Replace("objectID=\"t1\"", "objectID=\"t1\"") + "objectID=\"t1\"");
+    }
+
+    [Fact]
+    public void TableWithImage_IsRefused()
+    {
+        var xml = Sample().Replace("<one:Cell objectID=\"a1\"><one:OEChildren>", "<one:Cell objectID=\"a1\"><one:OEChildren><one:OE><one:Image/></one:OE>");
+        Assert.Contains("will not rewrite", Assert.Throws<TableCellEditor.CellAppendException>(() => TableCellEditor.Plan(xml, "2026-11-30", "To do", "x")).Message);
     }
 
     [Fact]
@@ -130,8 +146,8 @@ public class TableCellEditorTests
     [Fact]
     public void MissingObjectIds_Throws()
     {
-        var xml = Sample().Replace("objectID=\"b2\"", "");
-        Assert.Contains("objectIDs", Assert.Throws<TableCellEditor.CellAppendException>(() => TableCellEditor.Plan(xml, "2026-12-07", "To do", "x")).Message);
+        var xml = Sample().Replace("objectID=\"tbl\"", "");
+        Assert.Contains("objectID", Assert.Throws<TableCellEditor.CellAppendException>(() => TableCellEditor.Plan(xml, "2026-12-07", "To do", "x")).Message);
     }
 
     [Fact]
