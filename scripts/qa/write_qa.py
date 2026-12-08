@@ -42,6 +42,18 @@ def first_diff(a, b, path=""):
         if d: return d
     return None
 
+def normalize_styles(page_xml):
+    """Replace quickStyleIndex=N by the signature of QuickStyleDef N, so a renumbering between identical definitions is not a difference."""
+    root = ET.fromstring(page_xml)
+    sig = {}
+    for e in root.iter():
+        if local(e.tag) == "QuickStyleDef":
+            sig[e.get("index")] = "|".join(f"{k}={v}" for k, v in sorted(e.attrib.items()) if k != "index")
+    for e in root.iter():
+        if "quickStyleIndex" in e.attrib:
+            e.set("quickStyleIndex", sig.get(e.get("quickStyleIndex"), "UNDEFINED:" + e.get("quickStyleIndex")))
+    return ET.tostring(root, encoding="unicode")
+
 def cells(page_xml):
     root = ET.fromstring(page_xml)
     return [c for c in root.iter() if local(c.tag) == "Cell"]
@@ -131,7 +143,7 @@ def main():
         tp = ident(c.call("onenote_create_page", {"version": ver, "sectionId": src, "title": "QA big table"})[0])
         c.call("onenote_update_page", {"version": ver, "pageXml": build_table_page_xml(tp, "QA big table")})
         def getp(pid, detail="basic"):
-            return c.call("onenote_get_page", {"pageId": pid, "detail": detail})[0]
+            return normalize_styles(c.call("onenote_get_page", {"pageId": pid, "detail": detail})[0])
         before = getp(tp)
         bc = cells(before)
         rec("table fixture built", len(bc) >= 45 * 4, f"{len(bc)} cells")
