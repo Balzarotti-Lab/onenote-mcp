@@ -28,6 +28,20 @@ def strip_volatile(el):
         return (local(e.tag), tuple(sorted(attrs.items())), (e.text or "").strip(), tuple(walk(c) for c in e))
     return walk(el)
 
+def first_diff(a, b, path=""):
+    """Describe the first difference between two strip_volatile() trees (for readable FAIL details)."""
+    if a[0] != b[0]: return f"{path}: tag {a[0]} vs {b[0]}"
+    if a[1] != b[1]:
+        da, db = dict(a[1]), dict(b[1])
+        keys = sorted(set(da) | set(db))
+        return f"{path}/{a[0]}: attrs " + ", ".join(f"{k}: {da.get(k)!r} -> {db.get(k)!r}" for k in keys if da.get(k) != db.get(k))
+    if a[2] != b[2]: return f"{path}/{a[0]}: text {a[2]!r} -> {b[2]!r}"
+    if len(a[3]) != len(b[3]): return f"{path}/{a[0]}: {len(a[3])} children -> {len(b[3])}"
+    for i, (x, y) in enumerate(zip(a[3], b[3])):
+        d = first_diff(x, y, f"{path}/{a[0]}[{i}]")
+        if d: return d
+    return None
+
 def cells(page_xml):
     root = ET.fromstring(page_xml)
     return [c for c in root.iter() if local(c.tag) == "Cell"]
@@ -132,7 +146,8 @@ def main():
             bad = [i for i in range(len(cb)) if i != target_idx and strip_volatile(cb[i]) != strip_volatile(ca[i])]
             cols_b = [strip_volatile(e) for e in ET.fromstring(b).iter() if local(e.tag) == "Columns"]
             cols_a = [strip_volatile(e) for e in ET.fromstring(a).iter() if local(e.tag) == "Columns"]
-            return (not bad and cols_a == cols_b), f"changed other cells: {bad[:5]}; columns equal: {cols_a == cols_b}"
+            why = "; ".join(f"cell {i}: {first_diff(strip_volatile(cb[i]), strip_volatile(ca[i]))}" for i in bad[:3])
+            return (not bad and cols_a == cols_b), f"changed other cells: {bad[:5]}; columns equal: {cols_a == cols_b}; {why}"
 
         def idx(row_label, col):  # 0-based index in flat cell list: header row is 0..3
             root_ = ET.fromstring(before)
