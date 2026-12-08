@@ -106,6 +106,19 @@ public class TableCellEditorTests
     }
 
     [Fact]
+    public void UpdateXml_CarriesTagAndStyleDefinitions_ForTagsInsideTheTable()
+    {
+        var xml = Sample().Replace("<one:Outline", "<one:TagDef index=\"0\" type=\"0\" name=\"To Do\"/><one:QuickStyleDef index=\"0\" name=\"p\"/><one:Outline")
+                          .Replace("<one:OE objectID=\"a2-p0\"><one:T>", "<one:OE objectID=\"a2-p0\"><one:Tag index=\"0\" completed=\"false\"/><one:T>");
+        var plan = TableCellEditor.Plan(xml, "2026-11-30", "Backlog", "x");
+        var root = XDocument.Parse(plan.UpdateXml).Root!;
+        Assert.Contains(root.Elements(), e => e.Name.LocalName == "TagDef");
+        Assert.Contains(root.Elements(), e => e.Name.LocalName == "QuickStyleDef");
+        Assert.Contains(XDocument.Parse(plan.RestoreXml).Root!.Elements(), e => e.Name.LocalName == "TagDef");
+        Assert.Contains("<one:Tag", xml); Assert.Contains("Tag ", plan.UpdateXml);
+    }
+
+    [Fact]
     public void TableWithImage_IsRefused()
     {
         var xml = Sample().Replace("<one:Cell objectID=\"a1\"><one:OEChildren>", "<one:Cell objectID=\"a1\"><one:OEChildren><one:OE><one:Image/></one:OE>");
